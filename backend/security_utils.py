@@ -1,10 +1,12 @@
 """
-Shared Security, PII Redaction, Token Scoping, and Rate Limiting Utilities
+Shared Security, PII Redaction, Field Encryption, Token Scoping, and Rate Limiting Utilities
 for SelectShans / SentinelStream SOC.
 """
+import base64
 import hashlib
 import hmac
 import json
+import os
 import re
 import threading
 import time
@@ -12,9 +14,63 @@ from collections import defaultdict, deque
 from urllib.parse import urlparse
 
 import jwt
+from cryptography.fernet import Fernet, InvalidToken
 
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
 _HOST_CHARS_RE = re.compile(r"^[a-zA-Z0-9.\-:\[\]]+$")
+_ENC_PREFIX = "enc:v1:"
+
+
+def _get_pii_fernet() -> Fernet:
+    """
+    Returns an authenticated Fernet cipher (AES-128-CBC + HMAC-SHA256) keyed from PII_ENCRYPTION_KEY
+    (or domain-separated HMAC derivation from DETECTOR_SECRET/JWT_SECRET when PII_ENCRYPTION_KEY is absent in isolated tests).
+    """
+    raw_key = (os.getenv("PII_ENCRYPTION_KEY") or "").strip()
+    if raw_key:
+        try:
+            return Fernet(raw_key.encode("ascii"))
+        except Exception:
+            derived = base64.urlsafe_b64encode(hashlib.sha256(raw_key.encode("utf-8")).digest())
+            return Fernet(derived)
+    fallback_secret = os.getenv("DETECTOR_SECRET") or os.getenv("JWT_SECRET") or ""
+    if not fallback_secret:
+        raise RuntimeError("PII_ENCRYPTION_KEY environment variable is required.")
+    digest = hmac.new(fallback_secret.encode("utf-8"), b"selectshans-pii-at-rest-v1", hashlib.sha256).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def is_encrypted_pii(value) -> bool:
+    return isinstance(value, str) and value.startswith(_ENC_PREFIX)
+
+
+def encrypt_pii_value(value) -> str:
+    """Encrypts sensitive PII with AEAD Fernet ciphertext prefixed by 'enc:v1:'."""
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s:
+        return ""
+    if s.startswith(_ENC_PREFIX):
+        return s
+    token = _get_pii_fernet().encrypt(s.encode("utf-8")).decode("ascii")
+    return f"{_ENC_PREFIX}{token}"
+
+
+def decrypt_pii_value(value) -> str:
+    """Decrypts 'enc:v1:' ciphertext (intended strictly for DBA CLI or authorized in-memory backend dispatch)."""
+    if value is None:
+        return ""
+    s = str(value).strip()
+    if not s:
+        return ""
+    if not s.startswith(_ENC_PREFIX):
+        return s
+    raw_token = s[len(_ENC_PREFIX):]
+    try:
+        return _get_pii_fernet().decrypt(raw_token.encode("ascii")).decode("utf-8")
+    except InvalidToken:
+        raise ValueError("Failed to decrypt PII value: invalid key or corrupted ciphertext.")
 
 
 def is_valid_email(value: str) -> bool:
@@ -24,13 +80,13 @@ def is_valid_email(value: str) -> bool:
 
 
 def is_masked_value(value) -> bool:
-    """Detects already-masked placeholder values so profile saves never overwrite real PII with masks."""
+    """Detects already-masked or [ENCRYPTED] placeholder values so saves never overwrite real encrypted data."""
     if value is None:
         return False
     s = str(value).strip()
     if not s:
         return False
-    return "***" in s or "•" in s or s == "[REDACTED]"
+    return "***" in s or "•" in s or s in ("[REDACTED]", "[ENCRYPTED]")
 
 
 def mask_email(email: str) -> str:

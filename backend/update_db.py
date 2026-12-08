@@ -28,8 +28,10 @@ try:
 
     # User table migrations
     run_migration_stmt(cursor, "ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'user'", "Added 'role' to users")
-    run_migration_stmt(cursor, "ALTER TABLE users ADD COLUMN IF NOT EXISTS dob VARCHAR(20)", "Added 'dob' to users (nullable, no PII default)")
+    run_migration_stmt(cursor, "ALTER TABLE users ADD COLUMN IF NOT EXISTS dob TEXT", "Added 'dob' TEXT column to users")
     run_migration_stmt(cursor, "ALTER TABLE users ALTER COLUMN dob DROP DEFAULT", "Dropped PII DOB default from users")
+    run_migration_stmt(cursor, "ALTER TABLE users ALTER COLUMN dob TYPE TEXT", "Widened users.dob to TEXT for encrypted ciphertext")
+    run_migration_stmt(cursor, "ALTER TABLE users ALTER COLUMN sec_q TYPE TEXT", "Widened users.sec_q to TEXT for encrypted ciphertext")
     run_migration_stmt(cursor, "UPDATE users SET dob = NULL WHERE dob = '300706'", "Redacted legacy default DOB value")
     run_migration_stmt(cursor, "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT DEFAULT 1", "Added 'token_version' to users")
     run_migration_stmt(cursor, "ALTER TABLE users ADD COLUMN IF NOT EXISTS detector_token_version INT DEFAULT 1", "Added 'detector_token_version' to users")
@@ -45,8 +47,13 @@ try:
     run_migration_stmt(cursor, "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP", "Added 'password_changed_at' to users")
     run_migration_stmt(cursor, "UPDATE users SET password_changed_at = COALESCE(created_at, CURRENT_TIMESTAMP) WHERE password_changed_at IS NULL", "Backfilled 'password_changed_at' on users")
 
-    # User profiles migrations
-    run_migration_stmt(cursor, "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS address VARCHAR(500)", "Added 'address' to user_profiles")
+    # User profiles migrations (widen columns to TEXT for Fernet ciphertext)
+    run_migration_stmt(cursor, "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS address TEXT", "Added 'address' to user_profiles")
+    run_migration_stmt(cursor, "ALTER TABLE user_profiles ALTER COLUMN phone TYPE TEXT", "Widened user_profiles.phone to TEXT")
+    run_migration_stmt(cursor, "ALTER TABLE user_profiles ALTER COLUMN organization TYPE TEXT", "Widened user_profiles.organization to TEXT")
+    run_migration_stmt(cursor, "ALTER TABLE user_profiles ALTER COLUMN address TYPE TEXT", "Widened user_profiles.address to TEXT")
+    run_migration_stmt(cursor, "ALTER TABLE user_profiles ALTER COLUMN notification_email TYPE TEXT", "Widened user_profiles.notification_email to TEXT")
+    run_migration_stmt(cursor, "ALTER TABLE user_profiles ALTER COLUMN profile_data TYPE TEXT USING profile_data::text", "Converted user_profiles.profile_data to TEXT for encryption")
 
     # Detector activities migrations (Fix schema mismatch)
     run_migration_stmt(cursor, "ALTER TABLE detector_activities ADD COLUMN IF NOT EXISTS directory VARCHAR(500)", "Added 'directory' to detector_activities")

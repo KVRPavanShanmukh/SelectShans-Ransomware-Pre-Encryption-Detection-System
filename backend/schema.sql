@@ -7,8 +7,8 @@ CREATE TABLE IF NOT EXISTS users (
     username VARCHAR(50) UNIQUE NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     email VARCHAR(100) NOT NULL,
-    dob VARCHAR(20),
-    sec_q VARCHAR(255),
+    dob TEXT,
+    sec_q TEXT,
     sec_a_hash VARCHAR(255),
     role VARCHAR(20) DEFAULT 'user',
     shikikan_access BOOLEAN DEFAULT FALSE,
@@ -124,16 +124,16 @@ CREATE TABLE IF NOT EXISTS audit_log (
     timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- User Profiles
+-- User Profiles (full_name visible; phone, organization, address, notification_email, profile_data encrypted at rest)
 CREATE TABLE IF NOT EXISTS user_profiles (
     id SERIAL PRIMARY KEY,
     user_id INT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
     full_name VARCHAR(255),
-    phone VARCHAR(20),
-    organization VARCHAR(255),
-    address VARCHAR(500),
-    notification_email VARCHAR(100),
-    profile_data JSONB,
+    phone TEXT,
+    organization TEXT,
+    address TEXT,
+    notification_email TEXT,
+    profile_data TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

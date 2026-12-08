@@ -62,6 +62,8 @@ from security_utils import (
     mask_email,
     mask_dob,
     mask_emails_in_text,
+    encrypt_pii_value,
+    is_encrypted_pii,
     validate_agent_server_url,
     rate_limiter,
     create_challenge_token,
@@ -308,8 +310,10 @@ def init_db(db_pool):
         # Schema migration ALTER statements to guarantee missing columns are added safely
         alter_statements = [
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'user';",
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS dob VARCHAR(20);",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS dob TEXT;",
             "ALTER TABLE users ALTER COLUMN dob DROP DEFAULT;",
+            "ALTER TABLE users ALTER COLUMN dob TYPE TEXT;",
+            "ALTER TABLE users ALTER COLUMN sec_q TYPE TEXT;",
             "UPDATE users SET dob = NULL WHERE dob = '300706';",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS shikikan_access BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS shikikan_requested BOOLEAN DEFAULT FALSE;",
@@ -323,7 +327,12 @@ def init_db(db_pool):
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS detector_token_version INT DEFAULT 1;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;",
             "UPDATE users SET password_changed_at = COALESCE(created_at, CURRENT_TIMESTAMP) WHERE password_changed_at IS NULL;",
-            "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS address VARCHAR(500);",
+            "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS address TEXT;",
+            "ALTER TABLE user_profiles ALTER COLUMN phone TYPE TEXT;",
+            "ALTER TABLE user_profiles ALTER COLUMN organization TYPE TEXT;",
+            "ALTER TABLE user_profiles ALTER COLUMN address TYPE TEXT;",
+            "ALTER TABLE user_profiles ALTER COLUMN notification_email TYPE TEXT;",
+            "ALTER TABLE user_profiles ALTER COLUMN profile_data TYPE TEXT USING profile_data::text;",
             "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS user_id INT REFERENCES users(id) ON DELETE CASCADE;",
             "ALTER TABLE detector_activities ADD COLUMN IF NOT EXISTS directory VARCHAR(500);",
             "ALTER TABLE detector_activities ADD COLUMN IF NOT EXISTS target_file VARCHAR(255);",
@@ -403,6 +412,36 @@ def init_db(db_pool):
             try: conn.rollback()
             except Exception: pass
             print(f"[WARN] Default user seeding skipped: {seed_err}")
+
+        # Encrypt any legacy plaintext PII columns at rest (dob, sec_q, phone, organization, address, notification_email, profile_data)
+        try:
+            cursor.execute("SELECT id, dob, sec_q FROM users")
+            for u_row in (cursor.fetchall() or []):
+                new_dob = encrypt_pii_value(u_row["dob"]) if u_row.get("dob") and not is_encrypted_pii(u_row["dob"]) else None
+                new_sec_q = encrypt_pii_value(u_row["sec_q"]) if u_row.get("sec_q") and not is_encrypted_pii(u_row["sec_q"]) else None
+                if new_dob is not None or new_sec_q is not None:
+                    cursor.execute(
+                        "UPDATE users SET dob = COALESCE(%s, dob), sec_q = COALESCE(%s, sec_q) WHERE id = %s",
+                        (new_dob, new_sec_q, u_row["id"]),
+                    )
+            cursor.execute("SELECT id, phone, organization, address, notification_email, profile_data FROM user_profiles")
+            for p_row in (cursor.fetchall() or []):
+                updates = {}
+                for col in ("phone", "organization", "address", "notification_email", "profile_data"):
+                    val = p_row.get(col)
+                    if val and not is_encrypted_pii(str(val)):
+                        updates[col] = encrypt_pii_value(str(val))
+                if updates:
+                    set_clause = ", ".join(f"{k} = %s" for k in updates.keys())
+                    cursor.execute(
+                        f"UPDATE user_profiles SET {set_clause} WHERE id = %s",
+                        tuple(updates.values()) + (p_row["id"],),
+                    )
+            conn.commit()
+        except Exception as enc_err:
+            try: conn.rollback()
+            except Exception: pass
+            print(f"[WARN] PII at-rest encryption migration note: {enc_err}")
 
         cursor.close()
         conn.close()

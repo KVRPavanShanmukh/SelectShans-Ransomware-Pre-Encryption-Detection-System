@@ -173,7 +173,7 @@ const ProfileSettings = ({ userId, apiBase = '', onBack }) => {
         {loading ? (
           <p style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '40px 20px' }}>Loading user profile...</p>
         ) : (
-          <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <form onSubmit={handleSave} noValidate style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div>
               <label style={labelStyle}>
                 <Mail size={15} color="var(--primary)" /> Email Address

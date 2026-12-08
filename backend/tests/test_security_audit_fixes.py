@@ -143,12 +143,20 @@ class TestSecurityAuditFixes(unittest.TestCase):
             g_res = self.client.get('/api/admin/profile', headers={'Authorization': f'Bearer {self.user_token}'})
             self.assertEqual(g_res.status_code, 200)
             pdata = g_res.get_json()
-            self.assertEqual(pdata['email'], mask_email('alice.personal@example.com'))
+            # Only username, email, and full_name stay readable; all sensitive profile fields + dob stay hidden
+            self.assertEqual(pdata['username'], 'alice')
+            self.assertEqual(pdata['email'], 'alice.personal@example.com')
+            self.assertEqual(pdata['full_name'], 'Alice Smith')
             self.assertEqual(pdata['dob'], mask_dob('010299'))
-            self.assertEqual(pdata['address'], '[REDACTED]')
-            self.assertNotIn('alice.personal@example.com', json.dumps(pdata))
+            self.assertEqual(pdata['phone'], '[ENCRYPTED]')
+            self.assertEqual(pdata['organization'], '[ENCRYPTED]')
+            self.assertEqual(pdata['address'], '[ENCRYPTED]')
+            self.assertEqual(pdata['notification_email'], '[ENCRYPTED]')
             self.assertNotIn('010299', json.dumps(pdata))
+            self.assertNotIn('9876543210', json.dumps(pdata))
+            self.assertNotIn('SOC Corp', json.dumps(pdata))
             self.assertNotIn('221B Baker St', json.dumps(pdata))
+            self.assertNotIn('alice.alert@example.com', json.dumps(pdata))
 
             p_res = self.client.post(
                 '/api/admin/profile',
@@ -157,11 +165,67 @@ class TestSecurityAuditFixes(unittest.TestCase):
             )
             self.assertEqual(p_res.status_code, 401)
 
-    def test_admin_users_list_masks_pii(self):
+    def test_profile_post_encrypts_pii_and_keeps_full_name_normal(self):
+        from security_utils import encrypt_pii_value, decrypt_pii_value, is_encrypted_pii
+        captured = []
+
+        def fake_exec(sql, params=None):
+            captured.append((sql, params))
+
+        mock_cursor = MagicMock()
+        mock_cursor.execute.side_effect = fake_exec
+        mock_cursor.fetchone.side_effect = [
+            {'id': 1, 'username': 'alice', 'email': 'alice@example.com', 'dob': None, 'password_hash': generate_password_hash('Pass@123')},
+            {},  # existing user_profiles
+            {'id': 1},  # RETURNING id user_profiles
+            {'id': 2},  # RETURNING id audit_log
+        ]
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value = mock_cursor
+
+        with patch('app.pool.get_connection', return_value=mock_conn):
+            res = self.client.post(
+                '/api/admin/profile',
+                headers={'Authorization': f'Bearer {self.user_token}'},
+                json={
+                    'full_name': 'Alice Smith',
+                    'dob': '1999-02-01',
+                    'phone': '+919999888877',
+                    'organization': 'Secret Org',
+                    'address': '42 Private Ave',
+                    'notification_email': 'alerts.alice@example.com',
+                    'profile_data': {'badge': 'A-9'},
+                },
+            )
+            self.assertEqual(res.status_code, 200)
+
+        dob_update = [c for c in captured if 'UPDATE users SET' in c[0]]
+        self.assertTrue(dob_update)
+        enc_dob = dob_update[0][1][0]
+        self.assertTrue(is_encrypted_pii(enc_dob))
+        self.assertEqual(decrypt_pii_value(enc_dob), '1999-02-01')
+        self.assertEqual(encrypt_pii_value(enc_dob), enc_dob)
+
+        prof_insert = [c for c in captured if 'INSERT INTO user_profiles' in c[0]]
+        self.assertTrue(prof_insert)
+        _, p_full_name, p_phone, p_org, p_addr, p_notif, p_pdata = prof_insert[0][1]
+        self.assertEqual(p_full_name, 'Alice Smith')
+        for enc_val, orig in [
+            (p_phone, '+919999888877'),
+            (p_org, 'Secret Org'),
+            (p_addr, '42 Private Ave'),
+            (p_notif, 'alerts.alice@example.com'),
+        ]:
+            self.assertTrue(is_encrypted_pii(enc_val))
+            self.assertEqual(decrypt_pii_value(enc_val), orig)
+        self.assertTrue(is_encrypted_pii(p_pdata))
+        self.assertEqual(json.loads(decrypt_pii_value(p_pdata)), {'badge': 'A-9'})
+
+    def test_admin_users_shows_username_email_and_hides_dob(self):
         mock_cursor = MagicMock()
         mock_cursor.fetchone.return_value = {'role': 'admin'}
         mock_cursor.fetchall.return_value = [{
-            'id': 1, 'username': 'bob', 'email': 'bob.secret@example.com', 'dob': '150895',
+            'id': 1, 'username': 'bob', 'email': 'bob@example.com', 'dob': 'enc:v1:ciphertext',
             'role': 'user', 'shikikan_access': False, 'shikikan_requested': False,
             'is_online': True, 'last_active': None, 'created_at': None,
         }]
@@ -171,9 +235,11 @@ class TestSecurityAuditFixes(unittest.TestCase):
         with patch('app.pool.get_connection', return_value=mock_conn):
             res = self.client.get('/api/admin/users', headers={'Authorization': f'Bearer {self.admin_token}'})
             self.assertEqual(res.status_code, 200)
-            body_text = res.data.decode('utf-8')
-            self.assertNotIn('bob.secret@example.com', body_text)
-            self.assertNotIn('150895', body_text)
+            rows = res.get_json()
+            self.assertEqual(rows[0]['username'], 'bob')
+            self.assertEqual(rows[0]['email'], 'bob@example.com')
+            self.assertEqual(rows[0]['dob'], '••••••')
+            self.assertNotIn('ciphertext', res.data.decode('utf-8'))
 
     def test_password_reset_anti_enumeration_and_zero_pii_token(self):
         mock_cursor = MagicMock()

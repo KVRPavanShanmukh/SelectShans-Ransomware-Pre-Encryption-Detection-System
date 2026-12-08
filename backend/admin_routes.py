@@ -8,12 +8,10 @@ from jwt_utils import token_required
 from security_utils import (
     mask_email,
     mask_dob,
-    mask_phone,
-    mask_address,
-    mask_name,
     is_masked_value,
     is_valid_email,
     mask_emails_in_text,
+    encrypt_pii_value,
 )
 import io
 import base64
@@ -109,8 +107,8 @@ def register_admin_routes(app, pool):
             users = cursor.fetchall()
 
             for u in users:
-                u['email'] = mask_email(u.get('email'))
-                u['dob'] = mask_dob(u.get('dob'))
+                # Keep username & email visible for DB/Users view; DOB stays encrypted at rest and hidden
+                u['dob'] = mask_dob(u.get('dob')) if u.get('dob') else '••••••'
                 if u.get('last_active'):
                     u['last_active'] = u['last_active'].isoformat()
                 if u.get('created_at'):
@@ -218,6 +216,7 @@ def register_admin_routes(app, pool):
                 address = data.get('address')
                 dob = data.get('dob')
                 notification_email = data.get('notification_email')
+                profile_data = data.get('profile_data')
                 new_password = data.get('new_password')
                 current_password = data.get('current_password')
 
@@ -226,7 +225,7 @@ def register_admin_routes(app, pool):
                 if not existing_user:
                     return jsonify({"error": "User not found"}), 404
 
-                # 1. Update users table (username, non-masked dob, verified password change)
+                # 1. Update users table (username visible, dob encrypted at rest, verified password change)
                 update_fields = []
                 update_params = []
 
@@ -240,9 +239,8 @@ def register_admin_routes(app, pool):
 
                 if dob is not None and not is_masked_value(dob):
                     clean_dob = str(dob).strip()
-                    if clean_dob != (existing_user.get('dob') or ''):
-                        update_fields.append("dob = %s")
-                        update_params.append(clean_dob)
+                    update_fields.append("dob = %s")
+                    update_params.append(encrypt_pii_value(clean_dob) if clean_dob else None)
 
                 if new_password and str(new_password).strip():
                     if not current_password or not check_password_hash(existing_user['password_hash'], str(current_password)):
@@ -261,41 +259,58 @@ def register_admin_routes(app, pool):
                     update_params.append(user_id)
                     cursor.execute(update_query, tuple(update_params))
 
-                # 2. Preserve existing DB PII values if client submitted unchanged masked placeholders
+                # 2. Keep full_name readable; encrypt phone, organization, address, notification_email, profile_data at rest
                 cursor.execute("SELECT * FROM user_profiles WHERE user_id = %s", (user_id,))
                 existing_prof = cursor.fetchone() or {}
 
-                safe_full_name = existing_prof.get('full_name') if is_masked_value(full_name) else full_name
-                safe_phone = existing_prof.get('phone') if is_masked_value(phone) else phone
-                safe_address = existing_prof.get('address') if is_masked_value(address) else address
+                safe_full_name = str(full_name).strip() if full_name is not None else existing_prof.get('full_name')
 
-                if is_masked_value(notification_email):
+                def _resolve_encrypted_field(raw_val, col_name):
+                    if raw_val is None:
+                        return existing_prof.get(col_name)
+                    if is_masked_value(raw_val):
+                        return existing_prof.get(col_name)
+                    cleaned = str(raw_val).strip()
+                    return encrypt_pii_value(cleaned) if cleaned else None
+
+                safe_phone = _resolve_encrypted_field(phone, 'phone')
+                safe_org = _resolve_encrypted_field(organization, 'organization')
+                safe_address = _resolve_encrypted_field(address, 'address')
+                if profile_data is not None and not is_masked_value(profile_data):
+                    import json as _json
+                    raw_pdata = _json.dumps(profile_data) if isinstance(profile_data, (dict, list)) else str(profile_data).strip()
+                    safe_profile_data = encrypt_pii_value(raw_pdata) if raw_pdata else None
+                else:
+                    safe_profile_data = existing_prof.get('profile_data')
+
+                if notification_email is None or is_masked_value(notification_email):
                     norm_notif_email = existing_prof.get('notification_email')
-                elif notification_email and str(notification_email).strip():
+                elif str(notification_email).strip():
                     cand_notif = str(notification_email).strip().lower()
                     if not is_valid_email(cand_notif):
                         return jsonify({"error": "Notification email format is invalid"}), 400
-                    norm_notif_email = cand_notif
+                    norm_notif_email = encrypt_pii_value(cand_notif)
                 else:
                     norm_notif_email = None
 
                 cursor.execute("""
-                    INSERT INTO user_profiles (user_id, full_name, phone, organization, address, notification_email)
-                    VALUES (%s, %s, %s, %s, %s, %s)
+                    INSERT INTO user_profiles (user_id, full_name, phone, organization, address, notification_email, profile_data)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (user_id) DO UPDATE SET 
                         full_name = EXCLUDED.full_name,
                         phone = EXCLUDED.phone,
                         organization = EXCLUDED.organization,
                         address = EXCLUDED.address,
-                        notification_email = EXCLUDED.notification_email
+                        notification_email = EXCLUDED.notification_email,
+                        profile_data = EXCLUDED.profile_data
                     RETURNING id
-                """, (user_id, safe_full_name, safe_phone, organization, safe_address, norm_notif_email))
+                """, (user_id, safe_full_name, safe_phone, safe_org, safe_address, norm_notif_email, safe_profile_data))
                 _ = cursor.fetchone()
                 conn.commit()
 
                 cursor.execute(
                     "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s) RETURNING id",
-                    (user_id, 'PROFILE_UPDATED', 'Operator profile settings updated', request.remote_addr)
+                    (user_id, 'PROFILE_UPDATED', 'Operator profile settings updated (PII encrypted at rest)', request.remote_addr)
                 )
                 _ = cursor.fetchone()
                 conn.commit()
@@ -314,13 +329,13 @@ def register_admin_routes(app, pool):
                 response_data = {
                     'user_id': user['id'],
                     'username': user['username'],
-                    'email': mask_email(user['email']),
-                    'dob': mask_dob(user.get('dob')),
-                    'full_name': mask_name(profile.get('full_name')),
-                    'phone': mask_phone(profile.get('phone')),
-                    'organization': profile.get('organization', ''),
-                    'address': mask_address(profile.get('address')),
-                    'notification_email': mask_email(profile.get('notification_email') or user['email'])
+                    'email': user['email'],
+                    'dob': mask_dob(user.get('dob')) if user.get('dob') else '',
+                    'full_name': profile.get('full_name') or '',
+                    'phone': '[ENCRYPTED]' if profile.get('phone') else '',
+                    'organization': '[ENCRYPTED]' if profile.get('organization') else '',
+                    'address': '[ENCRYPTED]' if profile.get('address') else '',
+                    'notification_email': '[ENCRYPTED]' if profile.get('notification_email') else ''
                 }
 
                 return jsonify(response_data), 200

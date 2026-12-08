@@ -11,6 +11,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 from werkzeug.security import generate_password_hash
 from dotenv import load_dotenv
+from security_utils import decrypt_pii_value
 
 # Load environment configuration
 backend_dir = os.path.dirname(os.path.abspath(__file__))
@@ -82,6 +83,7 @@ def reset_password_and_promote(identifier, new_password, elevate_admin=True, gra
 def main():
     parser = argparse.ArgumentParser(description="SelectShans SOC Admin & Password Management Utility")
     parser.add_argument("--list", action="store_true", help="List registered users and their current roles")
+    parser.add_argument("--view-pii", action="store_true", help="DBA ONLY: Decrypt and display protected user/profile PII using DB credentials + PII_ENCRYPTION_KEY")
     parser.add_argument("--user", help="Username or Email of the user to update (e.g. admin)")
     parser.add_argument("--password", help="New password to set (if omitted, will prompt securely via getpass)")
     parser.add_argument("--role", choices=["admin", "user"], default="admin", help="Role to assign (default: admin)")
@@ -101,6 +103,51 @@ def main():
         for u in users:
             print(f" - ID: {u['id']} | Username: {u['username']} | Email: [REDACTED] | Role: {u['role']} | Shikikan: {u['shikikan_access']}")
         print()
+        return
+
+    if args.view_pii:
+        conn2 = get_db_connection()
+        try:
+            with conn2.cursor(cursor_factory=RealDictCursor) as cur:
+                if args.user:
+                    ident = args.user.strip().lower()
+                    cur.execute(
+                        """
+                        SELECT u.id, u.username, u.email, u.dob, u.sec_q, u.role,
+                               p.full_name, p.phone, p.organization, p.address, p.notification_email, p.profile_data
+                        FROM users u
+                        LEFT JOIN user_profiles p ON u.id = p.user_id
+                        WHERE LOWER(u.username) = %s OR LOWER(u.email) = %s
+                        ORDER BY u.id ASC
+                        """,
+                        (ident, ident),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT u.id, u.username, u.email, u.dob, u.sec_q, u.role,
+                               p.full_name, p.phone, p.organization, p.address, p.notification_email, p.profile_data
+                        FROM users u
+                        LEFT JOIN user_profiles p ON u.id = p.user_id
+                        ORDER BY u.id ASC
+                        """
+                    )
+                rows = cur.fetchall()
+                print("\n[DBA DECRYPTED VIEW] Users & Encrypted Profile Telemetry:")
+                print("=" * 75)
+                for r in rows:
+                    print(f"ID #{r['id']} | Username: {r['username']} | Email: {r['email']} | Role: {r['role']}")
+                    print(f"  Full Name          : {r.get('full_name') or '-'}")
+                    print(f"  DOB (Decrypted)    : {decrypt_pii_value(r.get('dob')) or '-'}")
+                    print(f"  Sec Q (Decrypted)  : {decrypt_pii_value(r.get('sec_q')) or '-'}")
+                    print(f"  Phone (Decrypted)  : {decrypt_pii_value(r.get('phone')) or '-'}")
+                    print(f"  Org (Decrypted)    : {decrypt_pii_value(r.get('organization')) or '-'}")
+                    print(f"  Address (Decrypted): {decrypt_pii_value(r.get('address')) or '-'}")
+                    print(f"  Notif Email (Dec.) : {decrypt_pii_value(r.get('notification_email')) or '-'}")
+                    print(f"  Profile Data (Dec.): {decrypt_pii_value(r.get('profile_data')) or '-'}")
+                    print("-" * 75)
+        finally:
+            conn2.close()
         return
 
     # Non-interactive mode if --user and --password are provided

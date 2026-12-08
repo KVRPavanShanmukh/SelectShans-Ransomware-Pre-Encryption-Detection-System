@@ -1,4 +1,13 @@
 # =====================================================
+# Stage 0: TLS-Enabled PostgreSQL Database Service
+# =====================================================
+FROM postgres:16-alpine AS db
+RUN apk add --no-cache openssl && \
+    printf '#!/bin/sh\nset -e\nmkdir -p /var/lib/postgresql/ssl\nif [ ! -f /var/lib/postgresql/ssl/server.crt ]; then\n  openssl req -new -x509 -days 3650 -nodes -out /var/lib/postgresql/ssl/server.crt -keyout /var/lib/postgresql/ssl/server.key -subj "/CN=db"\nfi\nchown -R postgres:postgres /var/lib/postgresql/ssl\nchmod 600 /var/lib/postgresql/ssl/server.key\nchmod 644 /var/lib/postgresql/ssl/server.crt\nexec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/ssl/server.crt -c ssl_key_file=/var/lib/postgresql/ssl/server.key "$@"\n' > /usr/local/bin/docker-postgres-ssl.sh && \
+    chmod +x /usr/local/bin/docker-postgres-ssl.sh
+ENTRYPOINT ["/usr/local/bin/docker-postgres-ssl.sh"]
+
+# =====================================================
 # Stage 1: Build the React Frontend Application
 # =====================================================
 FROM node:20-slim AS frontend-builder

@@ -1,6 +1,9 @@
 services:
   db:
-    image: postgres:16-alpine
+    build:
+      context: ../
+      dockerfile: docker/Dockerfile
+      target: db
     container_name: sentinelstream-db
     restart: unless-stopped
     environment:
@@ -34,7 +37,8 @@ services:
       - APP_ENV=${APP_ENV:-production}
       - PORT=5000
       - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD:?Set DB_PASSWORD in docker/.env}@db:5432/${DB_NAME:-selectshans}
-      - DB_SSLMODE=disable
+      - DB_SSLMODE=require
+      - PII_ENCRYPTION_KEY=${PII_ENCRYPTION_KEY:?Set PII_ENCRYPTION_KEY in docker/.env}
       - DETECTOR_SECRET=${DETECTOR_SECRET:?Set DETECTOR_SECRET in docker/.env}
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in docker/.env}
       - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-3600s}
