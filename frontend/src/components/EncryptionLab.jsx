@@ -67,7 +67,7 @@ const EncryptionLab = ({ apiBase = API_URL }) => {
           setKeyNotice(`${data.message} Key: ${data.dev_key}`);
           addLog(`[MAIL] Dev mode fallback key generated: ${data.dev_key}`, 'warn');
         } else {
-          setKeyNotice(data.message || `Decryption key sent to your personal email (${data.email}).`);
+          setKeyNotice(data.message || `Decryption key sent to your personal email).`);
           addLog(`[MAIL] Personal decryption key emailed to ${data.email}`, 'ok');
         }
       }
@@ -325,7 +325,7 @@ const EncryptionLab = ({ apiBase = API_URL }) => {
               fontFamily: 'JetBrains Mono, monospace',
               borderRadius: 6,
             }}>
-              FILES RESTORED — AUDIT LOG RECORDED IN POSTGRESQL
+              FILES RESTORED — AUDIT LOG RECORDED IN DB..
             </div>
           )}
         </div>
