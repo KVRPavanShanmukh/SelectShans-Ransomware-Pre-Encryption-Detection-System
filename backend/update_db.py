@@ -33,6 +33,8 @@ try:
     run_migration_stmt(cursor, "ALTER TABLE users ADD COLUMN IF NOT EXISTS shikikan_requested BOOLEAN DEFAULT FALSE", "Added 'shikikan_requested' to users")
     run_migration_stmt(cursor, "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_online BOOLEAN DEFAULT FALSE", "Added 'is_online' to users")
     run_migration_stmt(cursor, "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active TIMESTAMP", "Added 'last_active' to users")
+    run_migration_stmt(cursor, "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP", "Added 'password_changed_at' to users")
+    run_migration_stmt(cursor, "UPDATE users SET password_changed_at = COALESCE(created_at, CURRENT_TIMESTAMP) WHERE password_changed_at IS NULL", "Backfilled 'password_changed_at' on users")
 
     # User profiles migrations
     run_migration_stmt(cursor, "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS address VARCHAR(500)", "Added 'address' to user_profiles")

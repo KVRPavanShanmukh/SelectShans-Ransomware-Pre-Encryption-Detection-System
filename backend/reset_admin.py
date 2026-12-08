@@ -57,7 +57,7 @@ def reset_password_and_promote(identifier, new_password, elevate_admin=True, gra
                 """
                 UPDATE users 
                 SET password_hash = %s,
-                    role = %s::user_role,
+                    role = %s,
                     shikikan_access = %s
                 WHERE id = %s
                 """,

@@ -80,7 +80,7 @@ const TechDetail = ({ techId }) => {
     <div style={{
       minHeight: '100vh',
       backgroundColor: '#050a0e',
-      color: '#1a202c',
+      color: '#f8fafc',
       fontFamily: 'Inter, sans-serif',
       display: 'flex',
       flexDirection: 'column',

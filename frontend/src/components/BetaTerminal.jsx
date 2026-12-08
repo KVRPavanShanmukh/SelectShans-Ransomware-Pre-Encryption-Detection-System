@@ -96,7 +96,7 @@ const BetaTerminal = ({ jwtToken, betaToken, onClose }) => {
           onChange={e => setInput(e.target.value)}
           style={{
             flex: 1, background: 'transparent', border: 'none',
-            color: '#1a202c', fontFamily: '"Courier New", Courier, monospace', outline: 'none'
+            color: '#00ffcc', fontFamily: '"Courier New", Courier, monospace', outline: 'none'
           }}
           disabled={isProcessing}
           autoFocus

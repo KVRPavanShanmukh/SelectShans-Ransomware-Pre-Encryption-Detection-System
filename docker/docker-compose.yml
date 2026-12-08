@@ -1,23 +1,22 @@
-version: '3.8'
-
 services:
   db:
-    image: mysql:8.0
+    image: postgres:16-alpine
     container_name: sentinelstream-db
-    restart: always
+    restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD environment variable is required}
-      MYSQL_DATABASE: ${DB_NAME:-RANSOMWARE}
-    expose:
-      - "3306"
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-selectshans123}
+      POSTGRES_DB: ${DB_NAME:-selectshans}
+    ports:
+      - "${DB_PORT_HOST:-5432}:5432"
     volumes:
-      - db-data:/var/lib/mysql
-      - ../backend/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+      - pg-data:/var/lib/postgresql/data
+      - ../backend/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_PASSWORD}"]
-      interval: 10s
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-selectshans}"]
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   backend:
     build:
@@ -25,26 +24,32 @@ services:
       dockerfile: docker/Dockerfile
       target: backend
     container_name: sentinelstream-backend
-    restart: always
-    expose:
-      - "5000"
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    env_file:
+      - path: ./.env
+        required: false
     environment:
-      - DB_HOST=db
-      - DB_PORT=3306
-      - DB_USER=root
-      - DB_PASSWORD=${DB_PASSWORD:?DB_PASSWORD environment variable is required}
-      - DB_NAME=${DB_NAME:-RANSOMWARE}
-      - DETECTOR_SECRET=${DETECTOR_SECRET:?DETECTOR_SECRET environment variable is required}
-      - MAIL_HOST=${MAIL_HOST:-smtp.gmail.com}
-      - MAIL_PORT=${MAIL_PORT:-587}
-      - MAIL_USER=${MAIL_USER:-}
-      - MAIL_PASS=${MAIL_PASS:-}
-      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET environment variable is required}
-      - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-1d}
+      - APP_ENV=${APP_ENV:-development}
+      - PORT=5000
+      - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-selectshans123}@db:5432/${DB_NAME:-selectshans}
+      - DB_SSLMODE=disable
+      - DETECTOR_SECRET=${DETECTOR_SECRET:-selectshans_demo_detector_secret}
+      - JWT_SECRET=${JWT_SECRET:-selectshans_demo_jwt_secret_change_in_prod}
+      - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-600s}
+      - DEFAULT_ADMIN_PASSWORD=${DEFAULT_ADMIN_PASSWORD:-password123}
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:5173}
+      - BACKEND_API_URL=${BACKEND_API_URL:-http://localhost:5000}
+      - CRON_SECRET=${CRON_SECRET:-demo_cron_secret}
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:5000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   frontend:
     build:
@@ -52,11 +57,12 @@ services:
       dockerfile: docker/Dockerfile
       target: frontend
     container_name: sentinelstream-frontend
-    restart: always
+    restart: unless-stopped
     ports:
       - "5173:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
 volumes:
-  db-data:
+  pg-data:

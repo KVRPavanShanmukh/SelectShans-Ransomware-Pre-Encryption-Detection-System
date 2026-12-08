@@ -1,0 +1,68 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: sentinelstream-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-selectshans123}
+      POSTGRES_DB: ${DB_NAME:-selectshans}
+    ports:
+      - "${DB_PORT_HOST:-5432}:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./backend/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-selectshans}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: backend
+    container_name: sentinelstream-backend
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    env_file:
+      - path: ./docker/.env
+        required: false
+    environment:
+      - APP_ENV=${APP_ENV:-development}
+      - PORT=5000
+      - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-selectshans123}@db:5432/${DB_NAME:-selectshans}
+      - DB_SSLMODE=disable
+      - DETECTOR_SECRET=${DETECTOR_SECRET:-selectshans_demo_detector_secret}
+      - JWT_SECRET=${JWT_SECRET:-selectshans_demo_jwt_secret_change_in_prod}
+      - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-600s}
+      - DEFAULT_ADMIN_PASSWORD=${DEFAULT_ADMIN_PASSWORD:-password123}
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:5173}
+      - BACKEND_API_URL=${BACKEND_API_URL:-http://localhost:5000}
+      - CRON_SECRET=${CRON_SECRET:-demo_cron_secret}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:5000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: frontend
+    container_name: sentinelstream-frontend
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  pg-data:

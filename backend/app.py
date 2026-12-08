@@ -281,6 +281,8 @@ def init_db(db_pool):
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS shikikan_requested BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_online BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active TIMESTAMP;",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;",
+            "UPDATE users SET password_changed_at = COALESCE(created_at, CURRENT_TIMESTAMP) WHERE password_changed_at IS NULL;",
             "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS address VARCHAR(500);",
             "ALTER TABLE detector_activities ADD COLUMN IF NOT EXISTS directory VARCHAR(500);",
             "ALTER TABLE detector_activities ADD COLUMN IF NOT EXISTS target_file VARCHAR(255);",
@@ -319,6 +321,46 @@ def init_db(db_pool):
             except Exception:
                 try: conn.rollback()
                 except Exception: pass
+
+        # Seed default demo/admin users on fresh databases if absent
+        try:
+            default_admin_pw = os.getenv("DEFAULT_ADMIN_PASSWORD", "password123")
+            configured_admin_email = (
+                os.getenv("ADMIN_ALERT_EMAIL")
+                or (os.getenv("MAIL_USER") if _has_real_smtp_config() else None)
+                or "admin@selectshans.local"
+            ).strip().lower()
+            cursor.execute("SELECT id, email FROM users WHERE username = 'admin'")
+            existing_admin = cursor.fetchone()
+            if not existing_admin:
+                cursor.execute(
+                    """
+                    INSERT INTO users (username, password_hash, email, role, shikikan_access, password_changed_at)
+                    VALUES (%s, %s, %s, 'admin', TRUE, CURRENT_TIMESTAMP)
+                    ON CONFLICT (username) DO NOTHING
+                    """,
+                    ("admin", generate_password_hash(default_admin_pw), configured_admin_email)
+                )
+            elif existing_admin.get("email") == "admin@selectshans.local" and configured_admin_email != "admin@selectshans.local":
+                cursor.execute(
+                    "UPDATE users SET email = %s WHERE id = %s",
+                    (configured_admin_email, existing_admin["id"])
+                )
+            cursor.execute("SELECT id FROM users WHERE username = 'demo'")
+            if not cursor.fetchone():
+                cursor.execute(
+                    """
+                    INSERT INTO users (username, password_hash, email, role, shikikan_access, password_changed_at)
+                    VALUES (%s, %s, %s, 'user', TRUE, CURRENT_TIMESTAMP)
+                    ON CONFLICT (username) DO NOTHING
+                    """,
+                    ("demo", generate_password_hash("Demo@123"), "demo@selectshans.local")
+                )
+            conn.commit()
+        except Exception as seed_err:
+            try: conn.rollback()
+            except Exception: pass
+            print(f"[WARN] Default user seeding skipped: {seed_err}")
 
         cursor.close()
         conn.close()
@@ -511,6 +553,41 @@ register_admin_routes(app, pool)
 DETECTOR_PACKAGE_DIR = Path(__file__).resolve().parent / "detector_package"
 DETECTOR_SECRET = os.getenv("DETECTOR_SECRET")
 OTP_EXPIRY = 3
+PASSWORD_MAX_AGE_DAYS = 180  # Mandatory password rotation every 6 months
+
+
+def validate_password_policy(password: str):
+    """Enforces strong password rules for signup and password reset."""
+    import re
+    if not password or len(password) < 8:
+        return False, "Password must be at least 8 characters long."
+    if not re.search(r'[A-Z]', password):
+        return False, "Password must contain at least one uppercase letter."
+    if not re.search(r'[!@#$%^&*(),.?":{}|<>]', password):
+        return False, "Password must contain at least one special character."
+    return True, None
+
+
+def get_password_age_info(user_row: dict) -> dict:
+    """Computes password age against the mandatory 6-month (180-day) policy."""
+    now_utc = datetime.now(timezone.utc)
+    changed_at = user_row.get("password_changed_at") or user_row.get("created_at")
+    if isinstance(changed_at, datetime):
+        changed_dt = changed_at if changed_at.tzinfo is not None else changed_at.replace(tzinfo=timezone.utc)
+        age_days = max(0, (now_utc - changed_dt).days)
+        iso_val = changed_dt.isoformat()
+    else:
+        age_days = 0
+        iso_val = None
+    expired = age_days >= PASSWORD_MAX_AGE_DAYS
+    days_remaining = max(0, PASSWORD_MAX_AGE_DAYS - age_days)
+    return {
+        "expired": expired,
+        "age_days": age_days,
+        "days_remaining": days_remaining,
+        "max_age_days": PASSWORD_MAX_AGE_DAYS,
+        "password_changed_at": iso_val,
+    }
 
 
 # =====================================================
@@ -631,19 +708,38 @@ def send_email_via_https_api(to_email, subject, body, attachment_path=None, html
     return False
 
 
-def send_email_safe(to_email, subject, body, attachment_path=None, html_body=None):
+_PLACEHOLDER_EMAIL_VALUES = {
+    "", "change_me", "your_email@gmail.com", "your-email@example.com", "your_app_password"
+}
+
+def _has_real_smtp_config():
+    smtp_user = (os.getenv("MAIL_USER") or "").strip()
+    smtp_pass = (os.getenv("MAIL_PASS") or "").strip()
+    if not smtp_user or not smtp_pass:
+        return False
+    if smtp_user.lower() in _PLACEHOLDER_EMAIL_VALUES or smtp_pass.lower() in _PLACEHOLDER_EMAIL_VALUES:
+        return False
+    return True
+
+
+def send_email_with_delivery_info(to_email, subject, body, attachment_path=None, html_body=None):
+    """
+    Dispatches transactional email and returns (handled_ok: bool, delivered_remotely: bool).
+    In non-production environments without working email transport, falls back safely so
+    calling flows (e.g. login) can expose dev OTP/PSK credentials cleanly.
+    """
     # Precedence 1: HTTPS Transactional Email API (if BREVO_API_KEY or RESEND_API_KEY is configured)
     https_result = send_email_via_https_api(to_email, subject, body, attachment_path, html_body)
     if https_result is True:
-        return True
+        return True, True
 
-    # Precedence 2: Standard SMTP (if MAIL_USER and MAIL_PASS are configured and port is reachable)
+    # Precedence 2: Standard SMTP (if real MAIL_USER and MAIL_PASS are configured and port is reachable)
     smtp_user = os.getenv("MAIL_USER")
     smtp_pass = os.getenv("MAIL_PASS")
     smtp_server = os.getenv("MAIL_HOST", "localhost")
     smtp_port = int(os.getenv("MAIL_PORT", 587))
 
-    if smtp_user and smtp_pass:
+    if _has_real_smtp_config():
         try:
             msg = MIMEMultipart('mixed')
             msg['From'] = smtp_user
@@ -669,7 +765,7 @@ def send_email_safe(to_email, subject, body, attachment_path=None, html_body=Non
             server.login(smtp_user, smtp_pass)
             server.send_message(msg)
             server.quit()
-            return True
+            return True, True
         except Exception as e:
             print(f"[EMAIL SMTP] SMTP execution failed: {e}")
 
@@ -677,9 +773,14 @@ def send_email_safe(to_email, subject, body, attachment_path=None, html_body=Non
     if APP_ENV.lower() != "production":
         safe_subj = str(subject).encode('ascii', 'replace').decode('ascii')
         print(f"[DEV FALLBACK] Notification dispatched for {to_email} (Subject: {safe_subj})")
-        return True
+        return True, False
 
-    return False
+    return False, False
+
+
+def send_email_safe(to_email, subject, body, attachment_path=None, html_body=None):
+    handled_ok, _ = send_email_with_delivery_info(to_email, subject, body, attachment_path, html_body)
+    return handled_ok
 
 
 # =====================================================
@@ -871,13 +972,13 @@ def login():
     </html>
     """
 
-    success = send_email_safe(
+    handled_ok, delivered_remotely = send_email_with_delivery_info(
         email,
         "SelectShans Login",
         f"OTP: {otp}\nPSK: {psk}\nValid for {OTP_EXPIRY} minutes.",
         html_body=html_body
     )
-    if not success:
+    if not handled_ok or (not delivered_remotely and APP_ENV.lower() != "production"):
         if APP_ENV.lower() == "production":
             return jsonify({"error": "Failed to send OTP email. Please verify SMTP/HTTPS configuration."}), 503
         else:
@@ -886,7 +987,7 @@ def login():
                 "identifier": email,
                 "dev_otp": otp,
                 "dev_psk": psk,
-                "notice": "Development mode: Email offline. Test credentials auto-provided for local developer testing."
+                "notice": "Demo/Dev mode: Email offline. Test credentials auto-provided for local login."
             }), 200
 
     return jsonify({"pending": True, "identifier": email}), 200
@@ -910,7 +1011,7 @@ def verify():
 
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT id, username, email, role FROM users WHERE LOWER(email)=%s OR LOWER(username)=%s",
+            "SELECT id, username, email, role, password_changed_at, created_at FROM users WHERE LOWER(email)=%s OR LOWER(username)=%s",
             (identifier, identifier)
         )
         user = cursor.fetchone()
@@ -922,6 +1023,32 @@ def verify():
         return jsonify({"error": "User account not found"}), 404
 
     role = user.get("role") or "user"
+    age_info = get_password_age_info(user)
+    if age_info["expired"]:
+        reset_token = jwt.encode(
+            {
+                "user_id": user["id"],
+                "username": user["username"],
+                "email": user["email"],
+                "role": role,
+                "purpose": "mandatory_password_reset",
+                "iat": datetime.now(timezone.utc),
+                "exp": datetime.now(timezone.utc) + timedelta(minutes=15),
+            },
+            JWT_SECRET,
+            algorithm="HS256",
+        )
+        return jsonify({
+            "password_reset_required": True,
+            "reset_reason": f"Your password is {age_info['age_days']} days old. Mandatory password reset is required every 6 months ({PASSWORD_MAX_AGE_DAYS} days).",
+            "reset_token": reset_token,
+            "user_id": user["id"],
+            "username": user["username"],
+            "email": user["email"],
+            "role": role,
+            "password_age_days": age_info["age_days"],
+        }), 200
+
     detector_token = create_detector_token(user["id"], user["email"])
     jwt_token = create_token(user["id"], user["username"], user["email"], role=role)
 
@@ -933,8 +1060,255 @@ def verify():
         "username": user["username"],
         "email": user["email"],
         "role": role,
-        "expires_in": 600  # 10 minutes in seconds (600s)
+        "expires_in": 600,  # 10 minutes in seconds (600s)
+        "password_changed_at": age_info["password_changed_at"],
+        "password_days_remaining": age_info["days_remaining"],
+        "password_max_age_days": PASSWORD_MAX_AGE_DAYS,
     }), 200
+
+
+@app.route('/api/password/reset/request', methods=['POST'])
+def request_password_reset():
+    data = request.json or {}
+    identifier = (data.get("identifier") or data.get("username") or data.get("email") or "").strip().lower()
+    if not identifier:
+        return jsonify({"error": "Username or email is required"}), 400
+
+    conn = pool.get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, username, email, role FROM users WHERE LOWER(username)=%s OR LOWER(email)=%s",
+            (identifier, identifier)
+        )
+        user = cursor.fetchone()
+        cursor.close()
+        if not user:
+            return jsonify({"error": "No account found matching that username or email"}), 404
+
+        email = user["email"]
+        otp = ''.join(secrets.choice("0123456789") for _ in range(6))
+        psk = ''.join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(8))
+        store_auth_challenge(conn, email, 'password_reset', otp, psk, expiry_minutes=10)
+    except Exception as e:
+        try: conn.rollback()
+        except Exception: pass
+        raise e
+    finally:
+        conn.close()
+
+    html_body = f"""
+    <div style="background:#050a0e;color:#00ffcc;font-family:monospace;padding:30px;border:2px solid #00ffcc;border-radius:8px;max-width:560px;margin:0 auto;text-align:center;">
+      <h2 style="margin-top:0;letter-spacing:2px;">SELECTSHANS PASSWORD RESET</h2>
+      <p>A password reset was requested for <strong>{html.escape(user['username'])}</strong> ({html.escape(email)}).</p>
+      <div style="background:#0a1922;border:1px dashed #00ffcc;padding:14px;margin:16px 0;">
+        <div style="font-size:12px;opacity:0.8;">RESET OTP</div>
+        <div style="font-size:28px;font-weight:bold;letter-spacing:4px;">{otp}</div>
+      </div>
+      <div style="background:#0a1922;border:1px dashed #00ffcc;padding:14px;margin:16px 0;">
+        <div style="font-size:12px;opacity:0.8;">RESET PSK</div>
+        <div style="font-size:24px;font-weight:bold;letter-spacing:3px;">{psk}</div>
+      </div>
+      <p style="font-size:12px;color:#94a3b8;">Valid for 10 minutes. Mandatory password rotation applies every 6 months.</p>
+    </div>
+    """
+
+    handled_ok, delivered_remotely = send_email_with_delivery_info(
+        email,
+        "SelectShans Password Reset Verification",
+        f"SelectShans Password Reset\nOTP: {otp}\nPSK: {psk}\nValid for 10 minutes.",
+        html_body=html_body
+    )
+    if not handled_ok:
+        return jsonify({"error": "Failed to send password reset OTP email."}), 503
+
+    if not delivered_remotely and APP_ENV.lower() != "production":
+        return jsonify({
+            "pending": True,
+            "identifier": email,
+            "dev_otp": otp,
+            "dev_psk": psk,
+            "notice": "Demo/Dev mode: Email offline. Reset OTP & PSK auto-provided."
+        }), 200
+
+    return jsonify({
+        "pending": True,
+        "identifier": email,
+        "message": "Password reset OTP and PSK sent to your registered email."
+    }), 200
+
+
+@app.route('/api/password/reset/confirm', methods=['POST'])
+def confirm_password_reset():
+    data = request.json or {}
+    identifier = (data.get("identifier") or "").strip().lower()
+    candidate_otp = str(data.get("otp", "")).strip()
+    candidate_psk = str(data.get("psk", "")).strip()
+    new_password = data.get("new_password") or ""
+
+    if not identifier:
+        return jsonify({"error": "Identifier is required"}), 400
+
+    ok_pw, pw_err = validate_password_policy(new_password)
+    if not ok_pw:
+        return jsonify({"error": pw_err}), 400
+
+    conn = pool.get_connection()
+    try:
+        is_valid, err_msg, status_code = verify_auth_challenge(conn, identifier, 'password_reset', candidate_otp, candidate_psk)
+        if not is_valid:
+            return jsonify({"error": err_msg}), status_code
+
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, username, email, password_hash FROM users WHERE LOWER(email)=%s OR LOWER(username)=%s",
+            (identifier, identifier)
+        )
+        user = cursor.fetchone()
+        if not user:
+            cursor.close()
+            return jsonify({"error": "User account not found"}), 404
+
+        if user.get("password_hash") and check_password_hash(user["password_hash"], new_password):
+            cursor.close()
+            return jsonify({"error": "New password must be different from your current password."}), 400
+
+        cursor.execute(
+            "UPDATE users SET password_hash = %s, password_changed_at = CURRENT_TIMESTAMP WHERE id = %s",
+            (generate_password_hash(new_password), user["id"])
+        )
+        cursor.execute(
+            "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+            (user["id"], "PASSWORD_RESET", f"Password reset via email OTP/PSK for {user['username']}", request.remote_addr)
+        )
+        conn.commit()
+        cursor.close()
+    except Exception as e:
+        try: conn.rollback()
+        except Exception: pass
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
+    send_email_safe(
+        user["email"],
+        "SelectShans Password Reset Confirmation",
+        f"Your SelectShans password for '{user['username']}' was successfully reset. Next mandatory rotation in {PASSWORD_MAX_AGE_DAYS} days."
+    )
+    return jsonify({"message": "Password reset successful. You can now log in with your new password."}), 200
+
+
+@app.route('/api/password/change', methods=['POST'])
+def change_password():
+    auth_header = request.headers.get('Authorization', '')
+    token = auth_header.split(' ')[1] if ' ' in auth_header else auth_header
+    if not token or token in ('null', 'undefined', ''):
+        return jsonify({"error": "Authentication token required"}), 401
+
+    payload = verify_token(token)
+    if not payload or not payload.get("user_id"):
+        return jsonify({"error": "Token invalid or expired"}), 401
+
+    data = request.json or {}
+    current_password = data.get("current_password") or ""
+    new_password = data.get("new_password") or ""
+
+    if not current_password or not new_password:
+        return jsonify({"error": "Current password and new password are required"}), 400
+
+    ok_pw, pw_err = validate_password_policy(new_password)
+    if not ok_pw:
+        return jsonify({"error": pw_err}), 400
+
+    user_id = payload["user_id"]
+    conn = pool.get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, username, email, role, password_hash FROM users WHERE id = %s",
+            (user_id,)
+        )
+        user = cursor.fetchone()
+        if not user:
+            cursor.close()
+            return jsonify({"error": "User account not found"}), 404
+
+        if not check_password_hash(user["password_hash"], current_password):
+            cursor.close()
+            return jsonify({"error": "Current password is incorrect"}), 401
+
+        if check_password_hash(user["password_hash"], new_password):
+            cursor.close()
+            return jsonify({"error": "New password must be different from your current password."}), 400
+
+        cursor.execute(
+            "UPDATE users SET password_hash = %s, password_changed_at = CURRENT_TIMESTAMP WHERE id = %s",
+            (generate_password_hash(new_password), user_id)
+        )
+        action_name = "MANDATORY_PASSWORD_ROTATED" if payload.get("purpose") == "mandatory_password_reset" else "PASSWORD_CHANGED"
+        cursor.execute(
+            "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+            (user_id, action_name, f"Password updated for {user['username']} (6-month rotation policy)", request.remote_addr)
+        )
+        conn.commit()
+        cursor.close()
+    except Exception as e:
+        try: conn.rollback()
+        except Exception: pass
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
+    send_email_safe(
+        user["email"],
+        "SelectShans Password Updated",
+        f"Your password for '{user['username']}' has been updated. Next mandatory password rotation is in {PASSWORD_MAX_AGE_DAYS} days."
+    )
+
+    if payload.get("purpose") == "mandatory_password_reset":
+        role = user.get("role") or "user"
+        detector_token = create_detector_token(user["id"], user["email"])
+        jwt_token = create_token(user["id"], user["username"], user["email"], role=role)
+        return jsonify({
+            "message": "Password rotated successfully. Login complete.",
+            "token": jwt_token,
+            "detector_token": detector_token,
+            "user_id": user["id"],
+            "username": user["username"],
+            "email": user["email"],
+            "role": role,
+            "expires_in": 600,
+            "password_days_remaining": PASSWORD_MAX_AGE_DAYS,
+            "password_max_age_days": PASSWORD_MAX_AGE_DAYS,
+        }), 200
+
+    return jsonify({
+        "status": "success",
+        "message": "Password updated successfully.",
+        "password_days_remaining": PASSWORD_MAX_AGE_DAYS,
+        "password_max_age_days": PASSWORD_MAX_AGE_DAYS,
+    }), 200
+
+
+@app.route('/api/password/status', methods=['GET'])
+@token_required
+def password_status():
+    user_id = g.user['user_id']
+    conn = pool.get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT password_changed_at, created_at FROM users WHERE id = %s", (user_id,))
+        user = cursor.fetchone()
+        cursor.close()
+        if not user:
+            return jsonify({"error": "User not found"}), 404
+        return jsonify(get_password_age_info(user)), 200
+    except Exception as e:
+        try: conn.rollback()
+        except Exception: pass
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
 
 
 
@@ -1037,13 +1411,20 @@ def beta_login():
     finally:
         conn.close()
 
-    success = send_email_safe(
+    handled_ok, delivered_remotely = send_email_with_delivery_info(
         email,
         "SelectShans Beta Terminal Access",
         f"OTP: {int_otp}\nPSK: {str_otp}\nValid for 5 minutes."
     )
-    if not success:
+    if not handled_ok:
         return jsonify({"error": "Failed to send Beta OTP email"}), 500
+
+    if not delivered_remotely and APP_ENV.lower() != "production":
+        interleaved_dev = f"{int_otp[0]}{str_otp[0]}{int_otp[1]}{str_otp[1]}{int_otp[2]}{str_otp[2]}{int_otp[3]}"
+        return jsonify({
+            "message": "Beta OTP generated (Dev/Demo auto-fill)",
+            "code": interleaved_dev
+        }), 200
 
     return jsonify({"message": "Beta OTP generated and sent to email"}), 200
 
@@ -2142,9 +2523,11 @@ def get_realtime_stats():
         
         active_sessions = 0
         try:
-            cursor.execute("SELECT COUNT(*) as count FROM login_sessions WHERE is_active = TRUE")
+            cursor.execute("SELECT COUNT(*) as count FROM users WHERE is_online = TRUE AND last_active >= NOW() - INTERVAL '5 minutes'")
             active_sessions = cursor.fetchone()["count"]
         except Exception:
+            try: conn.rollback()
+            except Exception: pass
             active_sessions = 1
 
         active_connections = max(1, active_detectors_count + active_sessions)

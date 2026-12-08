@@ -1,7 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Settings as SettingsIcon, Shield, Bell, Eye, Database, Lock, Download, Trash2, User, FileText, Activity } from 'lucide-react';
+import { Settings as SettingsIcon, Shield, Bell, Eye, Database, Lock, Download, Trash2, User, FileText, Activity, Key } from 'lucide-react';
+import { PasswordResetFlow } from './PasswordResetModal';
 
 const Settings = ({ detectorToken, apiBase = '', userId, onNavigate }) => {
+    const effectiveDetectorToken = detectorToken || sessionStorage.getItem('detector_token') || localStorage.getItem('detector_token') || '';
     const [telemetry, setTelemetry] = useState(false);
     const [remoteSupport, setRemoteSupport] = useState(false);
     const [autoUpdate, setAutoUpdate] = useState(true);
@@ -9,9 +11,41 @@ const Settings = ({ detectorToken, apiBase = '', userId, onNavigate }) => {
     const [dataRetention, setDataRetention] = useState('30');
     const [showAdminMenu, setShowAdminMenu] = useState(false);
     const [loading, setLoading] = useState(false);
+    const [passwordStatus, setPasswordStatus] = useState(null);
+    const [showResetBox, setShowResetBox] = useState(false);
     const [message, setMessage] = useState('');
     const [messageType, setMessageType] = useState('success');
     const messageTimeoutRef = useRef(null);
+
+    useEffect(() => {
+        const loadRetention = async () => {
+            try {
+                const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+                if (!token) return;
+                const res = await fetch(`${apiBase}/api/admin/log-retention`, {
+                    headers: { 'Authorization': `Bearer ${token}` }
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data.days) setDataRetention(String(data.days));
+                }
+            } catch { /* non-admin or offline */ }
+        };
+        loadRetention();
+        const loadPwStatus = async () => {
+            try {
+                const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+                if (!token) return;
+                const res = await fetch(`${apiBase}/api/password/status`, {
+                    headers: { 'Authorization': `Bearer ${token}` }
+                });
+                if (res.ok) {
+                    setPasswordStatus(await res.json());
+                }
+            } catch { /* ignore */ }
+        };
+        loadPwStatus();
+    }, [apiBase]);
 
     useEffect(() => {
         // Auto-fade message after 4 seconds
@@ -37,7 +71,7 @@ const Settings = ({ detectorToken, apiBase = '', userId, onNavigate }) => {
         setLoading(true);
         
         try {
-            const token = localStorage.getItem('jwtToken');
+            const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
             const headers = { 'Content-Type': 'application/json' };
             if (token) {
                 headers['Authorization'] = `Bearer ${token}`;
@@ -52,7 +86,8 @@ const Settings = ({ detectorToken, apiBase = '', userId, onNavigate }) => {
                 setMessage('Log retention updated successfully');
                 setMessageType('success');
             } else {
-                setMessage('Failed to update log retention');
+                const err = await response.json().catch(() => ({}));
+                setMessage(err.error || 'Failed to update log retention');
                 setMessageType('error');
             }
         } catch (error) {
@@ -71,7 +106,7 @@ const Settings = ({ detectorToken, apiBase = '', userId, onNavigate }) => {
         
         setLoading(true);
         try {
-            const token = localStorage.getItem('jwtToken');
+            const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
             const headers = { 'Content-Type': 'application/json' };
             if (token) {
                 headers['Authorization'] = `Bearer ${token}`;
@@ -86,7 +121,8 @@ const Settings = ({ detectorToken, apiBase = '', userId, onNavigate }) => {
                 setMessage('All data cleared successfully');
                 setMessageType('success');
             } else {
-                setMessage('Failed to clear data');
+                const err = await response.json().catch(() => ({}));
+                setMessage(err.error || 'Failed to clear data');
                 setMessageType('error');
             }
         } catch (error) {
@@ -225,6 +261,61 @@ const Settings = ({ detectorToken, apiBase = '', userId, onNavigate }) => {
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 32 }}>
+                    {/* Account Security & 6-Month Password Reset Section */}
+                    <section>
+                        <h3 style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.9rem', color: '#94a3b8', marginBottom: 16 }}>
+                            <Key size={18} />
+                            Account Security &amp; Password Reset
+                        </h3>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, background: 'rgba(0,0,0,0.2)', padding: 20, borderRadius: 8 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                                <div>
+                                    <h4 style={{ fontSize: '0.95rem', color: '#e2e8f0', marginBottom: 4 }}>Mandatory 6-Month Password Rotation</h4>
+                                    <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>
+                                        {passwordStatus
+                                            ? `Password age: ${passwordStatus.age_days} days (${passwordStatus.days_remaining} days remaining before mandatory reset).`
+                                            : 'Passwords must be reset at least once every 6 months (180 days).'}
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowResetBox((v) => !v)}
+                                    style={{
+                                        background: '#007CC3',
+                                        color: '#ffffff',
+                                        border: 'none',
+                                        padding: '8px 16px',
+                                        borderRadius: 4,
+                                        cursor: 'pointer',
+                                        fontWeight: 600,
+                                        fontSize: '0.85rem',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 8,
+                                    }}
+                                >
+                                    <Key size={15} /> {showResetBox ? 'Close Reset Form' : 'Reset Password'}
+                                </button>
+                            </div>
+
+                            {showResetBox && (
+                                <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 16 }}>
+                                    <PasswordResetFlow
+                                        mode="authenticated"
+                                        accentColor="#00d4aa"
+                                        onSuccess={() => {
+                                            setShowResetBox(false);
+                                            setMessage('Password updated successfully! 6-month timer reset.');
+                                            setMessageType('success');
+                                            setPasswordStatus((prev) => prev ? { ...prev, age_days: 0, days_remaining: 180, expired: false } : prev);
+                                        }}
+                                        onCancel={() => setShowResetBox(false)}
+                                    />
+                                </div>
+                            )}
+                        </div>
+                    </section>
+
                     {/* Privacy & Permissions Section */}
                     <section>
                         <h3 style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.9rem', color: '#94a3b8', marginBottom: 16 }}>
@@ -395,10 +486,10 @@ const Settings = ({ detectorToken, apiBase = '', userId, onNavigate }) => {
                                     <p style={{ fontSize: '0.8rem', color: '#64748b' }}>Install the folder guard on your PC. Select a demo folder to monitor; detects ransomware via entropy, file renames, and mass processes (ML). Alerts are emailed to your registered address.</p>
                                 </div>
                                 <button
-                                    disabled={!detectorToken}
+                                    disabled={!effectiveDetectorToken}
                                     onClick={async () => {
-                                        if (!detectorToken) return;
-                                        const url = `${apiBase}/api/detector-download?token=${encodeURIComponent(detectorToken)}`;
+                                        if (!effectiveDetectorToken) return;
+                                        const url = `${apiBase}/api/detector-download?token=${encodeURIComponent(effectiveDetectorToken)}`;
                                         try {
                                             const res = await fetch(url);
                                             if (!res.ok) throw new Error('Download failed');
@@ -414,12 +505,12 @@ const Settings = ({ detectorToken, apiBase = '', userId, onNavigate }) => {
                                     }}
                                     style={{
                                         display: 'flex', alignItems: 'center', gap: 8,
-                                        background: detectorToken ? '#007CC3' : '#334155',
-                                        color: '#1a202c',
+                                        background: effectiveDetectorToken ? '#007CC3' : '#334155',
+                                        color: '#ffffff',
                                         border: 'none',
                                         padding: '8px 16px',
                                         borderRadius: 4,
-                                        cursor: detectorToken ? 'pointer' : 'not-allowed',
+                                        cursor: effectiveDetectorToken ? 'pointer' : 'not-allowed',
                                         fontWeight: 600,
                                         fontSize: '0.85rem'
                                     }}
@@ -427,7 +518,7 @@ const Settings = ({ detectorToken, apiBase = '', userId, onNavigate }) => {
                                     <Download size={18} /> Download SelectShans Folder Guard
                                 </button>
                             </div>
-                            {!detectorToken && (
+                            {!effectiveDetectorToken && (
                                 <p style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Log in with your verified credentials to access the agent detector download.</p>
                             )}
                         </div>

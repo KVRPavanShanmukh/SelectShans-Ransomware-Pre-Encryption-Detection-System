@@ -218,8 +218,13 @@ def register_admin_routes(app, pool):
                         update_params.append(str(dob).strip())
                         
                     if new_password and new_password.strip():
+                        import re
+                        pw_val = new_password.strip()
+                        if len(pw_val) < 8 or not re.search(r'[A-Z]', pw_val) or not re.search(r'[!@#$%^&*(),.?":{}|<>]', pw_val):
+                            return jsonify({"error": "Password must be at least 8 characters and include an uppercase letter and a special character."}), 400
                         update_fields.append("password_hash = %s")
-                        update_params.append(generate_password_hash(new_password.strip()))
+                        update_params.append(generate_password_hash(pw_val))
+                        update_fields.append("password_changed_at = CURRENT_TIMESTAMP")
                         
                     if update_fields:
                         update_query = f"UPDATE users SET {', '.join(update_fields)} WHERE id = %s"

@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
     shikikan_requested BOOLEAN DEFAULT FALSE,
     is_online BOOLEAN DEFAULT FALSE,
     last_active TIMESTAMP,
+    password_changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

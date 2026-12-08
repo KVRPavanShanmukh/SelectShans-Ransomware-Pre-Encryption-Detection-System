@@ -123,7 +123,7 @@ const EncryptionLab = () => {
 
         setStatus('decrypted');
         addLog('[SYS] All files safely decrypted to connected hard disk.', 'ok');
-        addLog('[DB]  Session log written to MySQL. Audit trail complete.', 'ok');
+        addLog('[DB]  Session log written to PostgreSQL. Audit trail complete.', 'ok');
     };
 
     const encryptedCount = Object.values(fileStates).filter(v => v.state === 'encrypted').length;
@@ -265,7 +265,7 @@ const EncryptionLab = () => {
                     {keyError && <div className="login-error">{keyError}</div>}
                     {status === 'decrypted' && (
                         <div style={{ marginTop: 14, padding: '10px 14px', background: 'rgba(0,255,136,0.06)', border: '1px solid rgba(0,255,136,0.2)', color: 'var(--success)', fontSize: '0.75rem', fontFamily: 'JetBrains Mono, monospace', letterSpacing: 1 }}>
-                            ✓ FILES SAFELY WRITTEN TO CONNECTED DRIVE — AUDIT LOG RECORDED IN MYSQL
+                            ✓ FILES SAFELY WRITTEN TO CONNECTED DRIVE — AUDIT LOG RECORDED IN POSTGRESQL
                         </div>
                     )}
                 </div>

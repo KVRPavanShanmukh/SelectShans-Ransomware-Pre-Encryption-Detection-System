@@ -70,6 +70,7 @@ class TestAuthSecurity(unittest.TestCase):
                 "user_id": 1,
                 "username": "testuser",
                 "email": "test@example.com",
+                "role": role,
                 "exp": datetime.now(timezone.utc) + timedelta(hours=1)
             },
             os.getenv("JWT_SECRET", "sentinelstream_super_secure_random_string_change_this_12345"),
@@ -87,10 +88,15 @@ class TestAuthSecurity(unittest.TestCase):
     def test_normal_user_security_report(self, mock_get_conn):
         mock_get_conn.return_value = MockConnection(role='user')
         token = self._generate_test_token('user')
-        
-        response = self.client.get('/api/admin/security-report', headers={'Authorization': f'Bearer {token}'})
-        self.assertEqual(response.status_code, 403)
-        self.assertIn(b"Admin access required", response.data)
+
+        # Normal user can generate their own security report (scoped to g.user['user_id'])
+        with patch('app.generate_pdf_report', return_value='/tmp/fake_user.pdf') as mock_gen:
+            with patch('app.os.path.exists', return_value=True):
+                with patch('app.send_file', return_value=self.app.response_class("PDF_CONTENT", status=200)):
+                    response = self.client.get('/api/admin/security-report?user_id=999', headers={'Authorization': f'Bearer {token}'})
+                    self.assertEqual(response.status_code, 200)
+                    # Verify non-admin cannot fetch another user's report (forced to user_id=1)
+                    mock_gen.assert_called_once_with(1, 'test@example.com')
         
     @patch('app.pool.get_connection')
     def test_admin_user_security_report(self, mock_get_conn):

@@ -38,6 +38,7 @@ RUN echo 'server {\n\
     listen 80;\n\
     listen 5173;\n\
     server_name _;\n\
+    client_max_body_size 15M;\n\
 \n\
     location / {\n\
         root /usr/share/nginx/html;\n\
@@ -65,7 +66,7 @@ nodaemon=true\n\
 \n\
 [program:backend]\n\
 directory=/app/backend\n\
-command=gunicorn -b 0.0.0.0:5000 app:app\n\
+command=gunicorn -b 0.0.0.0:5000 --workers 1 --threads 4 --timeout 120 app:app\n\
 autostart=true\n\
 autorestart=true\n\
 stderr_logfile=/var/log/backend.err.log\n\

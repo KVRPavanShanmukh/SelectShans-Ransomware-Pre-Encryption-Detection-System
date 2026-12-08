@@ -1,9 +1,13 @@
 **/node_modules
-dist
+**/dist
 .env
 .env.*
+**/.env
+**/.env.*
 **/__pycache__
 **/*.pyc
+**/venv
+**/logs
 .git
 **/bin/
 **/obj/

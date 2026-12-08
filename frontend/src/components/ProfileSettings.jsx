@@ -46,7 +46,7 @@ const ProfileSettings = ({ userId, apiBase = '', onBack }) => {
             return;
         }
         try {
-            const token = localStorage.getItem('jwtToken');
+            const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
             const headers = {};
             if (token) {
                 headers['Authorization'] = `Bearer ${token}`;
@@ -88,7 +88,7 @@ const ProfileSettings = ({ userId, apiBase = '', onBack }) => {
 
         setSaving(true);
         try {
-            const token = localStorage.getItem('jwtToken');
+            const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
             const headers = { 'Content-Type': 'application/json' };
             if (token) {
                 headers['Authorization'] = `Bearer ${token}`;
@@ -150,7 +150,7 @@ const ProfileSettings = ({ userId, apiBase = '', onBack }) => {
                 </div>
             )}
 
-            <div className="card" style={{ maxWidth: 650, margin: '0 auto', background: 'rgba(255, 255, 255, 0.95)', border: '1px solid rgba(0, 124, 195, 0.3)' }}>
+            <div className="card" style={{ maxWidth: 650, margin: '0 auto', background: 'rgba(15, 23, 42, 0.95)', border: '1px solid rgba(0, 124, 195, 0.3)' }}>
                 
                 {/* HEADER */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 24, paddingBottom: 16, borderBottom: '1px solid rgba(255,255,255,0.08)' }}>

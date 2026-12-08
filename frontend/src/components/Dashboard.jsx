@@ -23,7 +23,9 @@ const Dashboard = ({ userId, apiBase = '' }) => {
     
     const checkStatus = async () => {
       try {
-        const res = await fetch(`${apiBase}/api/detector/status?user_id=${userId}`);
+        const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+        const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+        const res = await fetch(`${apiBase}/api/detector/status?user_id=${userId}`, { headers });
         if (res.ok) {
           const data = await res.json();
           setDetectorActive(data.active);
@@ -52,8 +54,8 @@ const Dashboard = ({ userId, apiBase = '' }) => {
 
     const fetchRealtimeStats = async () => {
       try {
-        const storedUserId = localStorage.getItem('userId') || userId;
-        const token = localStorage.getItem('jwtToken');
+        const storedUserId = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId;
+        const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
         const headers = {};
         if (token) {
           headers['Authorization'] = `Bearer ${token}`;
@@ -81,7 +83,7 @@ const Dashboard = ({ userId, apiBase = '' }) => {
     return () => clearInterval(interval);
   }, [detectorActive, userId]);
 
-  const detectorToken = localStorage.getItem("detector_token") || sessionStorage.getItem("detector_token") || "";
+  const detectorToken = sessionStorage.getItem("detector_token") || localStorage.getItem("detector_token") || "";
 
   const defaultServerOrigin = apiBase
     ? apiBase
@@ -107,7 +109,7 @@ const Dashboard = ({ userId, apiBase = '' }) => {
   };
 
   const handleDownloadDetector = () => {
-    const token = localStorage.getItem("detector_token") || sessionStorage.getItem("detector_token");
+    const token = sessionStorage.getItem("detector_token") || localStorage.getItem("detector_token");
     if (!token) {
       alert("Detector token missing. Please login again.");
       return;
@@ -120,8 +122,8 @@ const Dashboard = ({ userId, apiBase = '' }) => {
   const generatePDF = async () => {
     try {
       setIsGeneratingPDF(true);
-      const storedUserId = localStorage.getItem('userId') || userId || '';
-      const token = localStorage.getItem('jwtToken');
+      const storedUserId = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId || '';
+      const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
       const headers = {};
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;

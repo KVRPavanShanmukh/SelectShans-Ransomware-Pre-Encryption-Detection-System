@@ -19,9 +19,11 @@ import {
   Sparkles,
   Lock,
   Unlock,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Key
 } from 'lucide-react';
 import AdminTopology3D from './AdminTopology3D';
+import { AdminPasswordResetModal } from './PasswordResetModal';
 import './AdminDashboard.css';
 
 const AdminDashboard = ({ jwtToken, onSwitchToThreatConsole, onLogout }) => {
@@ -35,11 +37,25 @@ const AdminDashboard = ({ jwtToken, onSwitchToThreatConsole, onLogout }) => {
   const [flyToUserId, setFlyToUserId] = useState(null);
   const [actionLoadingId, setActionLoadingId] = useState(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [passwordStatus, setPasswordStatus] = useState(null);
 
   const token = jwtToken || localStorage.getItem('jwtToken') || sessionStorage.getItem('jwtToken');
 
+  const fetchPasswordStatus = async () => {
+    try {
+      const res = await fetch(`${API_URL}/api/password/status`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) {
+        setPasswordStatus(await res.json());
+      }
+    } catch { /* ignore */ }
+  };
+
   useEffect(() => {
     fetchUsers();
+    fetchPasswordStatus();
     const interval = setInterval(fetchUsers, 10000); // Poll fresh telemetry every 10s
     return () => clearInterval(interval);
   }, []);
@@ -188,6 +204,14 @@ const AdminDashboard = ({ jwtToken, onSwitchToThreatConsole, onLogout }) => {
           >
             <RefreshCw size={14} className={isSyncing ? 'spin-icon' : ''} />
             <span>{isSyncing ? 'Syncing...' : 'Sync'}</span>
+          </button>
+          <button
+            onClick={() => setShowPasswordModal(true)}
+            className="admin-action-btn secondary"
+            title="Reset Admin Password (Mandatory every 6 months)"
+          >
+            <Key size={14} />
+            <span>Reset Password{passwordStatus ? ` (${passwordStatus.days_remaining}d)` : ''}</span>
           </button>
           <button
             onClick={handleConsoleSwitch}
@@ -463,6 +487,13 @@ const AdminDashboard = ({ jwtToken, onSwitchToThreatConsole, onLogout }) => {
           </tbody>
         </table>
       </div>
+
+      <AdminPasswordResetModal
+        isOpen={showPasswordModal}
+        onClose={() => setShowPasswordModal(false)}
+        passwordStatus={passwordStatus}
+        onPasswordUpdated={fetchPasswordStatus}
+      />
     </div>
   );
 };

@@ -10,7 +10,7 @@ const SOAR = ({ userId, apiBase = '' }) => {
   const fetchAlerts = async () => {
     setLoading(true);
     try {
-      const token = localStorage.getItem('jwtToken');
+      const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
       const headers = {};
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
@@ -42,7 +42,7 @@ const SOAR = ({ userId, apiBase = '' }) => {
 
   const handleResolve = async (alertId) => {
     try {
-      const token = localStorage.getItem('jwtToken');
+      const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
       const headers = { 'Content-Type': 'application/json' };
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;

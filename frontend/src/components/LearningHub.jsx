@@ -15,7 +15,7 @@ const LearningHub = () => {
     <div style={{
       minHeight: '100vh',
       backgroundColor: '#050a0e',
-      color: '#1a202c',
+      color: '#f8fafc',
       fontFamily: 'Inter, sans-serif',
       padding: '40px 20px',
       position: 'relative',

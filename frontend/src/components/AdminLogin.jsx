@@ -1,14 +1,19 @@
 import { API_URL } from '../config';
 import React, { useState, useRef, useEffect } from 'react';
 import { Lock, User, ShieldCheck, Mail, Key } from 'lucide-react';
+import { PasswordResetFlow } from './PasswordResetModal';
 
 const AdminLogin = ({ onAdminLogin, onCancel }) => {
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(0); // 0: creds, 1: otp+psk, 2: mandatory 6-month reset, 3: forgot/reset flow
   const [creds, setCreds] = useState({ username: '', password: '' });
   const [identifier, setIdentifier] = useState('');
   const [otp, setOtp] = useState('');
   const [psk, setPsk] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [resetReason, setResetReason] = useState('');
   const [error, setError] = useState('');
+  const [infoBanner, setInfoBanner] = useState('');
+  const [devNotice, setDevNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const errorTimeoutRef = useRef(null);
@@ -59,6 +64,7 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
         setIdentifier(data.identifier);
         if (data.otp || data.dev_otp) setOtp(data.otp || data.dev_otp);
         if (data.psk || data.dev_psk) setPsk(data.psk || data.dev_psk);
+        if (data.notice) setDevNotice(data.notice);
         setStep(1);
         setResendCooldown(30);
       } else {
@@ -90,6 +96,18 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
       const data = await response.json();
 
       if (response.ok) {
+        if (data.password_reset_required) {
+          if (data.role !== 'admin') {
+            setError('Access Denied: This account does not possess administrator privileges.');
+            setLoading(false);
+            return;
+          }
+          setResetToken(data.reset_token || '');
+          setResetReason(data.reset_reason || '');
+          setStep(2);
+          setLoading(false);
+          return;
+        }
         if (data.role !== 'admin') {
           setError('Access Denied: This account does not possess administrator privileges.');
           setLoading(false);
@@ -128,6 +146,19 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
 
         {step === 0 && (
           <form onSubmit={submitCredentials}>
+            {infoBanner && (
+              <div style={{
+                background: 'rgba(16, 185, 129, 0.15)',
+                border: '1px solid #10b981',
+                color: '#065f46',
+                padding: '10px 12px',
+                borderRadius: 4,
+                marginBottom: 14,
+                fontSize: 13
+              }}>
+                {infoBanner}
+              </div>
+            )}
             <div className="input-group">
               <User size={16} />
               <input
@@ -163,16 +194,22 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
               </div>
             )}
 
-            <button type="submit" className="login-btn" disabled={loading} style={{ background: 'var(--primary)' }}>
+            <button type="submit" className="login-btn" disabled={loading} style={{ background: 'var(--primary)', color: '#050a0e' }}>
               {loading ? 'Authenticating...' : 'Request Admin OTP'}
             </button>
 
-            <div style={{ textAlign: 'center', marginTop: 15 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 15 }}>
               <span
                 onClick={onCancel}
-                style={{ cursor: 'pointer', color: 'var(--primary)', fontSize: '0.8rem', textDecoration: 'underline' }}
+                style={{ cursor: 'pointer', color: '#007CC3', fontSize: '0.8rem', textDecoration: 'underline' }}
               >
                 Return to Standard Login
+              </span>
+              <span
+                onClick={() => { setError(''); setInfoBanner(''); setStep(3); }}
+                style={{ cursor: 'pointer', color: '#007CC3', fontSize: '0.8rem', textDecoration: 'underline' }}
+              >
+                Reset Admin Password?
               </span>
             </div>
           </form>
@@ -186,6 +223,19 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
             <p style={{ marginBottom: 15, fontSize: '13px', color: '#00ffcc', fontWeight: 'bold' }}>
               Credentials valid for 3 minutes.
             </p>
+            {devNotice && (
+              <div style={{
+                background: 'rgba(0, 255, 204, 0.1)',
+                border: '1px solid rgba(0, 255, 204, 0.4)',
+                color: '#00ffcc',
+                padding: '8px 12px',
+                borderRadius: 4,
+                marginBottom: 14,
+                fontSize: '12px'
+              }}>
+                {devNotice}
+              </div>
+            )}
 
             <div className="input-group">
               <Mail size={16} />
@@ -223,7 +273,7 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
               </div>
             )}
 
-            <button type="submit" className="login-btn" disabled={loading} style={{ background: 'var(--primary)' }}>
+            <button type="submit" className="login-btn" disabled={loading} style={{ background: 'var(--primary)', color: '#050a0e' }}>
               {loading ? 'Verifying...' : 'Authenticate & Enter SOC'}
             </button>
 
@@ -246,6 +296,40 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
               </span>
             </div>
           </form>
+        )}
+
+        {step === 2 && (
+          <PasswordResetFlow
+            mode="mandatory"
+            resetToken={resetToken}
+            resetReason={resetReason}
+            accentColor="#00d4aa"
+            onSuccess={(data) => {
+              sessionStorage.setItem("detector_token", data.detector_token || "");
+              sessionStorage.setItem("user_role", 'admin');
+              sessionStorage.setItem("userId", String(data.user_id));
+              sessionStorage.setItem("jwtToken", data.token);
+              localStorage.setItem("detector_token", data.detector_token || "");
+              localStorage.setItem("user_role", 'admin');
+              localStorage.setItem("userId", String(data.user_id));
+              localStorage.setItem("jwtToken", data.token);
+              onAdminLogin(data.user_id, data.token, 'admin');
+            }}
+            onCancel={() => setStep(0)}
+          />
+        )}
+
+        {step === 3 && (
+          <PasswordResetFlow
+            mode="forgot"
+            initialIdentifier={creds.username}
+            accentColor="#00d4aa"
+            onSuccess={() => {
+              setInfoBanner('Admin password reset successful. Please log in with your new password.');
+              setStep(0);
+            }}
+            onCancel={() => setStep(0)}
+          />
         )}
 
       </div>

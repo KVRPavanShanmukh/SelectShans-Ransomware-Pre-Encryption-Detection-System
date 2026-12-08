@@ -1,10 +1,10 @@
 # =====================================================
 # Stage 1: Build the React Frontend Application
 # =====================================================
-FROM node:20-alpine AS frontend-builder
+FROM node:20-slim AS frontend-builder
 WORKDIR /app
 COPY frontend/package.json ./
-RUN npm install
+RUN npm install --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
@@ -14,9 +14,10 @@ RUN npm run build
 FROM python:3.10-slim AS backend
 WORKDIR /app
 
-# Install system dependencies (needed for reportlab/matplotlib compilation)
+# Install system dependencies (for reportlab/matplotlib compilation & healthcheck)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    curl \
     libpng-dev \
     libjpeg-dev \
     libfreetype6-dev \
@@ -34,7 +35,8 @@ EXPOSE 5000
 ENV PYTHONUNBUFFERED=1
 ENV FLASK_APP=app.py
 
-CMD ["python", "app.py"]
+# Single worker + multi-thread preserves in-memory detector heartbeat map
+CMD ["gunicorn", "-b", "0.0.0.0:5000", "--workers", "1", "--threads", "4", "--timeout", "120", "app:app"]
 
 # =====================================================
 # Stage 3: Frontend Nginx Web Server

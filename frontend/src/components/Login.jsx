@@ -1,15 +1,20 @@
 import { API_URL } from '../config';
 import React, { useState, useRef, useEffect } from 'react';
 import { Lock, User, Mail, Key, ShieldCheck } from 'lucide-react';
+import { PasswordResetFlow } from './PasswordResetModal';
 
 const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
 
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(0); // 0: creds, 1: otp+psk, 2: mandatory 6-month reset, 3: forgot/reset flow
   const [creds, setCreds] = useState({ username: '', password: '' });
   const [identifier, setIdentifier] = useState('');
   const [otp, setOtp] = useState('');
   const [psk, setPsk] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [resetReason, setResetReason] = useState('');
   const [error, setError] = useState('');
+  const [infoBanner, setInfoBanner] = useState('');
+  const [devNotice, setDevNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const errorTimeoutRef = useRef(null);
@@ -62,6 +67,7 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
         setIdentifier(data.identifier);
         if (data.otp || data.dev_otp) setOtp(data.otp || data.dev_otp);
         if (data.psk || data.dev_psk) setPsk(data.psk || data.dev_psk);
+        if (data.notice) setDevNotice(data.notice);
         setStep(1);
         setResendCooldown(30);
       } else {
@@ -95,6 +101,13 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
       const data = await response.json();
 
       if (response.ok) {
+        if (data.password_reset_required) {
+          setResetToken(data.reset_token || '');
+          setResetReason(data.reset_reason || '');
+          setStep(2);
+          setLoading(false);
+          return;
+        }
         const assignedRole = data.role || 'user';
         // Store tokens
         sessionStorage.setItem("detector_token", data.detector_token || "");
@@ -131,6 +144,19 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
 
         {step === 0 && (
           <form onSubmit={submitCredentials}>
+            {infoBanner && (
+              <div style={{
+                background: 'rgba(16, 185, 129, 0.15)',
+                border: '1px solid #10b981',
+                color: '#065f46',
+                padding: '10px 12px',
+                borderRadius: 4,
+                marginBottom: 14,
+                fontSize: 13
+              }}>
+                {infoBanner}
+              </div>
+            )}
             <div className="input-group">
               <User size={16} />
               <input
@@ -178,6 +204,15 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
               {loading ? 'Processing...' : 'Send OTP & PSK'}
             </button>
 
+            <div style={{ textAlign: 'right', marginTop: 10 }}>
+              <span
+                onClick={() => { setError(''); setInfoBanner(''); setStep(3); }}
+                style={{ cursor: 'pointer', fontSize: '0.82rem', color: '#007CC3', textDecoration: 'underline' }}
+              >
+                Reset Password?
+              </span>
+            </div>
+
           </form>
         )}
 
@@ -189,6 +224,19 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
             <p style={{ marginBottom: 15, fontSize: '13px', color: '#00ffcc', fontWeight: 'bold' }}>
               Keep your mail ready for the OTP (Expires in 3 mins).
             </p>
+            {devNotice && (
+              <div style={{
+                background: 'rgba(0, 255, 204, 0.1)',
+                border: '1px solid rgba(0, 255, 204, 0.4)',
+                color: '#00ffcc',
+                padding: '8px 12px',
+                borderRadius: 4,
+                marginBottom: 14,
+                fontSize: '12px'
+              }}>
+                {devNotice}
+              </div>
+            )}
 
             <div className="input-group">
               <Mail size={16} />
@@ -248,6 +296,41 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
               {resendCooldown > 0 ? `Resend OTP in ${resendCooldown}s` : 'Resend OTP'}
             </button>
           </form>
+        )}
+
+        {step === 2 && (
+          <PasswordResetFlow
+            mode="mandatory"
+            resetToken={resetToken}
+            resetReason={resetReason}
+            accentColor="#00d4aa"
+            onSuccess={(data) => {
+              const assignedRole = data.role || 'user';
+              sessionStorage.setItem("detector_token", data.detector_token || "");
+              sessionStorage.setItem("user_role", assignedRole);
+              sessionStorage.setItem("userId", String(data.user_id));
+              sessionStorage.setItem("jwtToken", data.token);
+              localStorage.setItem("detector_token", data.detector_token || "");
+              localStorage.setItem("user_role", assignedRole);
+              localStorage.setItem("userId", String(data.user_id));
+              localStorage.setItem("jwtToken", data.token);
+              onLogin(data.user_id, data.token, assignedRole);
+            }}
+            onCancel={() => setStep(0)}
+          />
+        )}
+
+        {step === 3 && (
+          <PasswordResetFlow
+            mode="forgot"
+            initialIdentifier={creds.username}
+            accentColor="#00d4aa"
+            onSuccess={() => {
+              setInfoBanner('Password reset successful. Please log in with your new password.');
+              setStep(0);
+            }}
+            onCancel={() => setStep(0)}
+          />
         )}
 
         <p style={{ textAlign: 'center', marginTop: 20 }}>

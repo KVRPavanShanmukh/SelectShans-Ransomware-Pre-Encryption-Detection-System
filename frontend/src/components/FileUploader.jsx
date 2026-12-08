@@ -218,7 +218,7 @@ const FileUploader = ({ jwtToken, onLogsUploaded }) => {
     setIsScanning(true);
     setOverallWarning('');
 
-    const token = jwtToken || localStorage.getItem('jwtToken') || localStorage.getItem('token');
+    const token = jwtToken || sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken') || localStorage.getItem('token');
     let hasAlertTriggered = false;
 
     // Process files sequentially to show real progress and prevent client resource exhaustion

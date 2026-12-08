@@ -104,7 +104,7 @@ const BetaLogin = ({ jwtToken, onBetaLoginSuccess, onCancel }) => {
   return (
     <div className="login-overlay" style={{ background: 'rgba(0,0,0,0.85)', backdropFilter: 'blur(5px)' }}>
       <div className="login-card" style={{ 
-        background: '#f8f9fa',
+        background: '#050a0e',
         border: '2px solid #0ff', 
         borderRadius: 0,
         boxShadow: '0 0 15px #0ff, inset 0 0 15px #0ff',

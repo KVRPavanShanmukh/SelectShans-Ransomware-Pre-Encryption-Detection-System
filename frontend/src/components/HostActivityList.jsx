@@ -8,8 +8,8 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
 
   const fetchActivities = async () => {
     try {
-      const storedUserId = localStorage.getItem('userId') || userId || '';
-      const token = localStorage.getItem('jwtToken');
+      const storedUserId = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId || '';
+      const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
       const headers = {};
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
@@ -28,8 +28,10 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
 
   const checkStatus = async () => {
     try {
-      const storedUserId = localStorage.getItem('userId') || userId || '';
-      const res = await fetch(`${apiBase}/api/detector/status?user_id=${storedUserId}`);
+      const storedUserId = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId || '';
+      const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+      const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+      const res = await fetch(`${apiBase}/api/detector/status?user_id=${storedUserId}`, { headers });
       if (res.ok) {
         const data = await res.json();
         setDetectorActive(data.active);
@@ -79,7 +81,7 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
   };
 
   return (
-    <div className="card" style={{ background: 'rgba(255, 255, 255, 0.95)', border: '1px solid rgba(0, 124, 195, 0.3)', marginTop: 24 }}>
+    <div className="card" style={{ background: 'rgba(15, 23, 42, 0.95)', border: '1px solid rgba(0, 124, 195, 0.3)', marginTop: 24 }}>
       
       {/* HEADER */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, paddingBottom: 12, borderBottom: '1px solid rgba(255, 255, 255, 0.08)' }}>
