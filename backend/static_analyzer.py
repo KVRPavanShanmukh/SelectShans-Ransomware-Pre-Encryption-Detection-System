@@ -230,8 +230,9 @@ def analyze_file_data(filename: str, file_data: bytes, is_truncated: bool = Fals
         (b"BitLocker", "Drive encryption command reference detected"),
     ]
 
+    data_lower = file_data[:2_000_000].lower()
     for pat, desc in suspicious_patterns:
-        if pat.lower() in file_data.lower():
+        if pat.lower() in data_lower:
             risk_score += 35
             indicators.append(f"Suspicious payload pattern: {desc}")
 

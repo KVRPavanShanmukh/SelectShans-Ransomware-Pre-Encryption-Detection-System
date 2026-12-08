@@ -34,7 +34,7 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
     const fetchAuditLogs = async () => {
         setLoadingLogs(true);
         try {
-            const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+            const token = sessionStorage.getItem('jwtToken');
             const headers = {};
             if (token) {
                 headers['Authorization'] = `Bearer ${token}`;
@@ -54,7 +54,7 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
     const handleDownload = async () => {
         setDownloading(true);
         try {
-            const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+            const token = sessionStorage.getItem('jwtToken');
             const headers = {};
             if (token) {
                 headers['Authorization'] = `Bearer ${token}`;

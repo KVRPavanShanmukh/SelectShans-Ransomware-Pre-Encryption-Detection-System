@@ -25,7 +25,7 @@ const OtpGate = ({
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+  const getToken = () => sessionStorage.getItem('jwtToken');
 
   const requestOtp = async () => {
     setError('');

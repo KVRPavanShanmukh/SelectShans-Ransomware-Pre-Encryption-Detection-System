@@ -167,6 +167,13 @@ function App() {
   };
 
   const handleLogout = () => {
+    const activeTok = sessionStorage.getItem('jwtToken') || jwtToken;
+    if (activeTok) {
+      fetch(`${API_URL}/api/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${activeTok}` },
+      }).catch(() => {});
+    }
     sessionStorage.removeItem('jwtToken');
     sessionStorage.removeItem('userId');
     sessionStorage.removeItem('user_role');

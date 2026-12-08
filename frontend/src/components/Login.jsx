@@ -109,15 +109,11 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
           return;
         }
         const assignedRole = data.role || 'user';
-        // Store tokens
+        // Store tokens strictly in sessionStorage (never localStorage)
         sessionStorage.setItem("detector_token", data.detector_token || "");
         sessionStorage.setItem("user_role", assignedRole);
         sessionStorage.setItem("userId", String(data.user_id));
         sessionStorage.setItem("jwtToken", data.token);
-        localStorage.setItem("detector_token", data.detector_token || "");
-        localStorage.setItem("user_role", assignedRole);
-        localStorage.setItem("userId", String(data.user_id));
-        localStorage.setItem("jwtToken", data.token);
         
         // Call onLogin with userId, token, and role
         onLogin(data.user_id, data.token, assignedRole);
@@ -310,10 +306,6 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
               sessionStorage.setItem("user_role", assignedRole);
               sessionStorage.setItem("userId", String(data.user_id));
               sessionStorage.setItem("jwtToken", data.token);
-              localStorage.setItem("detector_token", data.detector_token || "");
-              localStorage.setItem("user_role", assignedRole);
-              localStorage.setItem("userId", String(data.user_id));
-              localStorage.setItem("jwtToken", data.token);
               onLogin(data.user_id, data.token, assignedRole);
             }}
             onCancel={() => setStep(0)}

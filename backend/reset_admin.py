@@ -69,7 +69,7 @@ def reset_password_and_promote(identifier, new_password, elevate_admin=True, gra
             print("[SUCCESS] Account Credentials Successfully Updated!")
             print(f"  User ID:         {user['id']}")
             print(f"  Username:        {user['username']}")
-            print(f"  Email:           {user['email']}")
+            print("  Email:           [REDACTED]")
             print(f"  Assigned Role:   {new_role}")
             print(f"  Shikikan Access: {grant_shikikan}")
             print("  Password:        [SECURELY HASHED with PBKDF2]")
@@ -82,7 +82,7 @@ def reset_password_and_promote(identifier, new_password, elevate_admin=True, gra
 def main():
     parser = argparse.ArgumentParser(description="SelectShans SOC Admin & Password Management Utility")
     parser.add_argument("--list", action="store_true", help="List registered users and their current roles")
-    parser.add_argument("--user", help="Username or Email of the user to update (e.g. pavan)")
+    parser.add_argument("--user", help="Username or Email of the user to update (e.g. admin)")
     parser.add_argument("--password", help="New password to set (if omitted, will prompt securely via getpass)")
     parser.add_argument("--role", choices=["admin", "user"], default="admin", help="Role to assign (default: admin)")
     parser.add_argument("--shikikan", action="store_true", default=True, help="Enable Shikikan SOC access (default: True)")
@@ -99,7 +99,7 @@ def main():
     if args.list:
         print("\nRegistered Users in PostgreSQL:")
         for u in users:
-            print(f" - ID: {u['id']} | Username: {u['username']} | Email: {u['email']} | Role: {u['role']} | Shikikan: {u['shikikan_access']}")
+            print(f" - ID: {u['id']} | Username: {u['username']} | Email: [REDACTED] | Role: {u['role']} | Shikikan: {u['shikikan_access']}")
         print()
         return
 
@@ -124,12 +124,12 @@ def main():
 
     print("\nCurrent Registered Users in PostgreSQL:")
     for u in users:
-        print(f" - ID: {u['id']} | Username: {u['username']} | Email: {u['email']} | Role: {u['role']} | Shikikan: {u['shikikan_access']}")
+        print(f" - ID: {u['id']} | Username: {u['username']} | Email: [REDACTED] | Role: {u['role']} | Shikikan: {u['shikikan_access']}")
     print("-" * 55)
 
-    target = args.user or input("\nEnter Username or Email to update (default: pavan): ").strip()
+    target = args.user or input("\nEnter Username or Email to update (default: admin): ").strip()
     if not target:
-        target = "pavan"
+        target = "admin"
 
     while True:
         pw1 = getpass.getpass("Enter New Password: ")

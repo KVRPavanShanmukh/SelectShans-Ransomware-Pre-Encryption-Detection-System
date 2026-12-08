@@ -25,7 +25,7 @@ const Mailer = ({ userId }) => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken')}`
+          'Authorization': `Bearer ${sessionStorage.getItem('jwtToken')}`
         },
         body: JSON.stringify({ to, subject, body })
       });

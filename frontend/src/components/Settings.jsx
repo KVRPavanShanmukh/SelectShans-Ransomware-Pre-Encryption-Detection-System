@@ -16,7 +16,7 @@ const Settings = ({ apiBase = '', userId, onNavigate }) => {
   const [messageType, setMessageType] = useState('success');
   const messageTimeoutRef = useRef(null);
 
-  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+  const getToken = () => sessionStorage.getItem('jwtToken');
 
   useEffect(() => {
     const loadInitial = async () => {

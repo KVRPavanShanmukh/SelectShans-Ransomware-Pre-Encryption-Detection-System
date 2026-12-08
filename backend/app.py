@@ -7,6 +7,7 @@ import base64
 import secrets
 import smtplib
 import json
+import math
 import io
 import zipfile
 import random
@@ -31,7 +32,8 @@ if _env_path.exists():
     load_dotenv(dotenv_path=_env_path)
 load_dotenv()
 
-APP_ENV = os.getenv("APP_ENV", "development")
+APP_ENV = os.getenv("APP_ENV", "production")
+ALLOW_INSECURE_DEV_OTP = os.getenv("ALLOW_INSECURE_DEV_OTP_RESPONSE", "").lower() == "true"
 
 # Strict environment variable enforcement — no hardcoded fallback secrets allowed
 REQUIRED_ENV_VARS = ["JWT_SECRET", "DETECTOR_SECRET"]
@@ -45,15 +47,27 @@ DATABASE_URL = os.environ.get("DATABASE_URL")
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from flask import Flask, request, jsonify, send_file, after_this_request, g
+from flask import Flask, request, jsonify, send_file, after_this_request, g, current_app
 from flask_cors import CORS
 import psycopg2
 from psycopg2 import pool as pg_pool
 from psycopg2.extras import RealDictCursor
 from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from admin_routes import register_admin_routes
-from jwt_utils import create_token, verify_token, token_required
+from jwt_utils import create_token, verify_token, token_required, register_session_validator
+from security_utils import (
+    is_valid_email,
+    mask_email,
+    mask_dob,
+    mask_emails_in_text,
+    validate_agent_server_url,
+    rate_limiter,
+    create_challenge_token,
+    decode_challenge_uid,
+    verify_scoped_action_token,
+)
 # PDF + Graph
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Image, Table, TableStyle
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -70,6 +84,7 @@ import matplotlib.pyplot as plt
 # =====================================================
 
 app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
 allowed_origins = list(set(filter(None, [
     frontend_url,
@@ -78,16 +93,33 @@ allowed_origins = list(set(filter(None, [
     "http://127.0.0.1:5173",
     "http://127.0.0.1:5174"
 ])))
-CORS(app, resources={r"/*": {"origins": "*" if APP_ENV != "production" else allowed_origins}})
+CORS(app, resources={r"/*": {"origins": "*" if os.getenv("APP_ENV", APP_ENV).lower() != "production" else allowed_origins}})
 
 print("Starting SelectShans Backend...")
+
+
+def _allow_dev_otp_response():
+    return ALLOW_INSECURE_DEV_OTP and os.getenv("APP_ENV", APP_ENV).lower() != "production"
+
+
+@app.after_request
+def apply_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    if request.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store, no-cache, must-revalidate, private")
+        response.headers.setdefault("Pragma", "no-cache")
+    return response
+
 
 @app.errorhandler(Exception)
 def handle_exception(e):
     import traceback
     print("Unhandled Exception:", traceback.format_exc())
-    if APP_ENV.lower() != "production":
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
+    if os.getenv("APP_ENV", APP_ENV).lower() != "production":
+        return jsonify({"error": str(e)}), 500
     return jsonify({"error": "An internal server error occurred."}), 500
 
 @app.route('/api/health', methods=['GET'])
@@ -276,17 +308,23 @@ def init_db(db_pool):
         # Schema migration ALTER statements to guarantee missing columns are added safely
         alter_statements = [
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'user';",
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS dob VARCHAR(20) DEFAULT '300706';",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS dob VARCHAR(20);",
+            "ALTER TABLE users ALTER COLUMN dob DROP DEFAULT;",
+            "UPDATE users SET dob = NULL WHERE dob = '300706';",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS shikikan_access BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS shikikan_requested BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_online BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active TIMESTAMP;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS agent_enabled BOOLEAN DEFAULT TRUE;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS monitored_folder VARCHAR(500);",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS folder_snapshot JSONB;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS lockdown_active BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT DEFAULT 1;",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS detector_token_version INT DEFAULT 1;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;",
             "UPDATE users SET password_changed_at = COALESCE(created_at, CURRENT_TIMESTAMP) WHERE password_changed_at IS NULL;",
             "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS address VARCHAR(500);",
+            "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS user_id INT REFERENCES users(id) ON DELETE CASCADE;",
             "ALTER TABLE detector_activities ADD COLUMN IF NOT EXISTS directory VARCHAR(500);",
             "ALTER TABLE detector_activities ADD COLUMN IF NOT EXISTS target_file VARCHAR(255);",
             "ALTER TABLE detector_activities ADD COLUMN IF NOT EXISTS severity VARCHAR(20) DEFAULT 'MEDIUM';",
@@ -325,9 +363,9 @@ def init_db(db_pool):
                 try: conn.rollback()
                 except Exception: pass
 
-        # Seed default demo/admin users on fresh databases if absent
+        # Seed default admin on fresh databases only if password is provided in environment
         try:
-            default_admin_pw = os.getenv("DEFAULT_ADMIN_PASSWORD", "password123")
+            default_admin_pw = (os.getenv("DEFAULT_ADMIN_PASSWORD") or "").strip()
             configured_admin_email = (
                 os.getenv("ADMIN_ALERT_EMAIL")
                 or (os.getenv("MAIL_USER") if _has_real_smtp_config() else None)
@@ -335,7 +373,7 @@ def init_db(db_pool):
             ).strip().lower()
             cursor.execute("SELECT id, email FROM users WHERE username = 'admin'")
             existing_admin = cursor.fetchone()
-            if not existing_admin:
+            if not existing_admin and default_admin_pw:
                 cursor.execute(
                     """
                     INSERT INTO users (username, password_hash, email, role, shikikan_access, password_changed_at)
@@ -344,21 +382,22 @@ def init_db(db_pool):
                     """,
                     ("admin", generate_password_hash(default_admin_pw), configured_admin_email)
                 )
-            elif existing_admin.get("email") == "admin@selectshans.local" and configured_admin_email != "admin@selectshans.local":
+            elif existing_admin and existing_admin.get("email") == "admin@selectshans.local" and configured_admin_email != "admin@selectshans.local":
                 cursor.execute(
                     "UPDATE users SET email = %s WHERE id = %s",
                     (configured_admin_email, existing_admin["id"])
                 )
-            cursor.execute("SELECT id FROM users WHERE username = 'demo'")
-            if not cursor.fetchone():
-                cursor.execute(
-                    """
-                    INSERT INTO users (username, password_hash, email, role, shikikan_access, password_changed_at)
-                    VALUES (%s, %s, %s, 'user', TRUE, CURRENT_TIMESTAMP)
-                    ON CONFLICT (username) DO NOTHING
-                    """,
-                    ("demo", generate_password_hash("Demo@123"), "demo@selectshans.local")
-                )
+            if os.getenv("SEED_DEMO_USER", "").lower() == "true" and os.getenv("DEFAULT_DEMO_PASSWORD"):
+                cursor.execute("SELECT id FROM users WHERE username = 'demo'")
+                if not cursor.fetchone():
+                    cursor.execute(
+                        """
+                        INSERT INTO users (username, password_hash, email, role, shikikan_access, password_changed_at)
+                        VALUES (%s, %s, %s, 'user', FALSE, CURRENT_TIMESTAMP)
+                        ON CONFLICT (username) DO NOTHING
+                        """,
+                        ("demo", generate_password_hash(os.environ["DEFAULT_DEMO_PASSWORD"]), "demo@selectshans.local")
+                    )
             conn.commit()
         except Exception as seed_err:
             try: conn.rollback()
@@ -597,8 +636,9 @@ def get_password_age_info(user_row: dict) -> dict:
 # UTILITY FUNCTIONS
 # =====================================================
 
-def create_detector_token(user_id, email):
-    raw = f"{user_id}|{email}|{secrets.token_hex(8)}"
+def create_detector_token(user_id, email, version=1, expiry_hours=24):
+    exp_ts = int(time.time()) + (expiry_hours * 3600)
+    raw = f"{user_id}|{email}|{exp_ts}|{int(version or 1)}|{secrets.token_hex(8)}"
     sig = hmac.new(DETECTOR_SECRET.encode(), raw.encode(), hashlib.sha256).hexdigest()
     return base64.urlsafe_b64encode(f"{sig}|{raw}".encode()).decode()
 
@@ -611,9 +651,94 @@ def verify_detector_token(token):
         if not hmac.compare_digest(sig, expected):
             return None
         parts = raw.split("|")
-        return {"user_id": int(parts[0]), "email": parts[1]}
-    except:
+        user_id = int(parts[0])
+        email = parts[1]
+        if len(parts) >= 5:
+            exp_ts = int(parts[2])
+            if int(time.time()) > exp_ts:
+                return None
+            token_version = int(parts[3])
+        else:
+            token_version = 1
+        if not app.config.get("TESTING"):
+            try:
+                conn = pool.get_connection()
+                try:
+                    cur = conn.cursor()
+                    cur.execute("SELECT detector_token_version, lockdown_active FROM users WHERE id = %s", (user_id,))
+                    row = cur.fetchone()
+                    cur.close()
+                    if row:
+                        if bool(row.get("lockdown_active")):
+                            return None
+                        if token_version < int(row.get("detector_token_version") or 1):
+                            return None
+                finally:
+                    conn.close()
+            except Exception:
+                return None
+        return {"user_id": user_id, "email": email, "version": token_version}
+    except Exception:
         return None
+
+
+def _validate_active_session(user_id, token_version, jti):
+    if not user_id:
+        return False
+    try:
+        conn = pool.get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT token_version, lockdown_active FROM users WHERE id = %s", (user_id,))
+            row = cur.fetchone()
+            cur.close()
+            if not row or bool(row.get("lockdown_active")):
+                return False
+            db_ver = int(row.get("token_version") or 1)
+            if int(token_version or 0) < db_ver:
+                return False
+            return True
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+register_session_validator(_validate_active_session)
+
+
+def _bump_user_token_versions(conn, user_id, bump_detector=False):
+    cur = conn.cursor()
+    if bump_detector:
+        cur.execute(
+            "UPDATE users SET token_version = COALESCE(token_version, 1) + 1, detector_token_version = COALESCE(detector_token_version, 1) + 1 WHERE id = %s",
+            (user_id,),
+        )
+    else:
+        cur.execute(
+            "UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = %s",
+            (user_id,),
+        )
+    cur.close()
+
+
+def _resolve_user_email(conn, user_id, fallback_user=None):
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT email FROM users WHERE id = %s", (user_id,))
+        row = cur.fetchone()
+        if isinstance(row, dict) and row.get("email"):
+            return row["email"]
+    except Exception:
+        pass
+    finally:
+        try:
+            cur.close()
+        except Exception:
+            pass
+    if isinstance(fallback_user, dict) and fallback_user.get("email"):
+        return fallback_user["email"]
+    return ""
 
 
 # Memory store for active detectors (user_id -> last_ping_datetime)
@@ -630,7 +755,7 @@ def send_email_via_https_api(to_email, subject, body, attachment_path=None, html
     if not resend_api_key and not brevo_api_key:
         return None  # Neither HTTPS provider configured
 
-    mail_from = os.getenv("MAIL_FROM") or os.getenv("MAIL_USER") or "kakarlapavanshanmukh@gmail.com"
+    mail_from = os.getenv("MAIL_FROM") or os.getenv("MAIL_USER") or "soc-noreply@selectshans.local"
 
     attachment_b64 = None
     attachment_filename = None
@@ -678,7 +803,7 @@ def send_email_via_https_api(to_email, subject, body, attachment_path=None, html
 
     # 2. Brevo API (https://api.brevo.com/v3/smtp/email)
     if brevo_api_key:
-        sender_email = mail_from if "@" in mail_from else "kakarlapavanshanmukh@gmail.com"
+        sender_email = mail_from if "@" in mail_from else "soc-noreply@selectshans.local"
         payload = {
             "sender": {"name": "SelectShans SOC", "email": sender_email},
             "to": [{"email": to_email}],
@@ -772,10 +897,10 @@ def send_email_with_delivery_info(to_email, subject, body, attachment_path=None,
         except Exception as e:
             print(f"[EMAIL SMTP] SMTP execution failed: {e}")
 
-    # Precedence 3: Non-blocking console fallback (in local dev mode only; never log sensitive credentials)
-    if APP_ENV.lower() != "production":
+    # Precedence 3: Non-blocking console fallback (in local dev mode only; never log sensitive credentials or raw email PII)
+    if os.getenv("APP_ENV", APP_ENV).lower() != "production":
         safe_subj = str(subject).encode('ascii', 'replace').decode('ascii')
-        print(f"[DEV FALLBACK] Notification dispatched for {to_email} (Subject: {safe_subj})")
+        print(f"[DEV FALLBACK] Notification dispatched for {mask_email(to_email)} (Subject: {safe_subj})")
         return True, False
 
     return False, False
@@ -792,44 +917,50 @@ def send_email_safe(to_email, subject, body, attachment_path=None, html_body=Non
 
 @app.route('/api/signup', methods=['POST'])
 def signup():
-    data = request.json
+    if not rate_limiter.allow("signup", request.remote_addr or "unknown", limit=10, window_seconds=900):
+        return jsonify({"error": "Too many registration attempts. Please try again later."}), 429
+
+    data = request.json or {}
 
     if not all([data.get("username"), data.get("email"), data.get("password")]):
         return jsonify({"error": "All fields required"}), 400
 
-    import re
-    password = data.get("password")
-    if not re.search(r'[A-Z]', password):
-        return jsonify({"error": "Password must contain at least one uppercase letter."}), 400
-    if not re.search(r'[!@#$%^&*(),.?":{}|<>]', password):
-        return jsonify({"error": "Password must contain at least one special character."}), 400
+    password = data.get("password") or ""
+    ok_pw, pw_err = validate_password_policy(password)
+    if not ok_pw:
+        return jsonify({"error": pw_err}), 400
 
     norm_username = (data.get("username") or "").strip().lower()
     norm_email = (data.get("email") or "").strip().lower()
 
+    if len(norm_username) < 3 or len(norm_username) > 50 or "@" in norm_username:
+        return jsonify({"error": "Username must be 3-50 characters and cannot contain '@'."}), 400
+    if not is_valid_email(norm_email):
+        return jsonify({"error": "Valid email address required."}), 400
+
     conn = pool.get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT id FROM users WHERE username=%s", (norm_username,))
+        cursor.execute("SELECT id FROM users WHERE LOWER(username)=%s OR LOWER(email)=%s", (norm_username, norm_email))
         if cursor.fetchone():
-            return jsonify({"error": "Username taken"}), 409
+            return jsonify({"error": "Account already exists with those credentials."}), 409
 
         try:
             cursor.execute("""
-                INSERT INTO users (username, password_hash, email)
-                VALUES (%s, %s, %s)
+                INSERT INTO users (username, password_hash, email, role, shikikan_access)
+                VALUES (%s, %s, %s, 'user', FALSE)
                 RETURNING id
             """, (
                 norm_username,
-                generate_password_hash(data["password"]),
+                generate_password_hash(password),
                 norm_email
             ))
             _ = cursor.fetchone()
             conn.commit()
-        except Exception as e:
+        except Exception:
             try: conn.rollback()
             except Exception: pass
-            return jsonify({"error": "Username or email already exists"}), 409
+            return jsonify({"error": "Account already exists with those credentials."}), 409
     finally:
         try: cursor.close()
         except: pass
@@ -840,14 +971,20 @@ def signup():
 
 @app.route('/api/login', methods=['POST'])
 def login():
+    ip_addr = request.remote_addr or "unknown"
     data = request.json or {}
     identifier = (data.get("username") or "").strip().lower()
+
+    if not rate_limiter.allow("login_ip", ip_addr, limit=15, window_seconds=300) or (
+        identifier and not rate_limiter.allow("login_id", identifier, limit=10, window_seconds=300)
+    ):
+        return jsonify({"error": "Too many login attempts. Please wait a few minutes and try again."}), 429
 
     conn = pool.get_connection()
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT id, username, email, password_hash, dob, role FROM users WHERE username=%s OR email=%s",
+            "SELECT id, username, email, password_hash, role FROM users WHERE LOWER(username)=%s OR LOWER(email)=%s",
             (identifier, identifier)
         )
         users = cursor.fetchall()
@@ -876,22 +1013,18 @@ def login():
 
     user = valid_user
     email = user["email"]
-    user_role = user.get("role") or "user"
+    masked_mail = mask_email(email)
     otp = ''.join(secrets.choice("0123456789") for _ in range(6))
     psk = ''.join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(8))
 
-    # Persist pending challenge in Supabase PostgreSQL (eliminates in-memory worker isolation)
     challenge_conn = pool.get_connection()
     try:
         store_auth_challenge(challenge_conn, email, 'login', otp, psk, expiry_minutes=OTP_EXPIRY)
     except Exception as e:
         print(f"[AUTH] Failed to persist login challenge to PostgreSQL: {e}")
-        if APP_ENV.lower() == "production":
-            return jsonify({"error": "Failed to persist authentication challenge"}), 500
+        return jsonify({"error": "Failed to initiate authentication challenge"}), 500
     finally:
         challenge_conn.close()
-
-
 
     html_body = f"""
     <!DOCTYPE html>
@@ -924,14 +1057,6 @@ def login():
             padding: 20px;
             margin: 20px 0;
             border-radius: 5px;
-            transition: all 0.3s ease;
-        }}
-        .secret-box:hover {{
-            background-color: #00ffcc;
-            color: #050a0e;
-            box-shadow: 0 0 15px #00ffcc;
-            transform: scale(1.05);
-            cursor: crosshair;
         }}
         .label {{
             font-size: 14px;
@@ -953,7 +1078,7 @@ def login():
     <body>
         <div class="email-container">
             <div class="header">SelectShans Security Protocol</div>
-            <p>Authentication request detected for {email}.</p>
+            <p>Authentication request detected for account <strong>{html.escape(user['username'])}</strong> ({html.escape(masked_mail)}).</p>
             <p>Use the following credentials to access the system.</p>
             
             <div class="secret-box">
@@ -967,7 +1092,7 @@ def login():
             </div>
             
             <div class="footer">
-                Warning: These credentials will self-destruct in {OTP_EXPIRY} minutes.<br>
+                Warning: These credentials will expire in {OTP_EXPIRY} minutes.<br>
                 Do not share these keys with anyone.
             </div>
         </div>
@@ -981,41 +1106,61 @@ def login():
         f"OTP: {otp}\nPSK: {psk}\nValid for {OTP_EXPIRY} minutes.",
         html_body=html_body
     )
-    if not handled_ok or (not delivered_remotely and APP_ENV.lower() != "production"):
-        if APP_ENV.lower() == "production":
-            return jsonify({"error": "Failed to send OTP email. Please verify SMTP/HTTPS configuration."}), 503
-        else:
-            return jsonify({
-                "pending": True,
-                "identifier": email,
-                "dev_otp": otp,
-                "dev_psk": psk,
-                "notice": "Demo/Dev mode: Email offline. Test credentials auto-provided for local login."
-            }), 200
+    if not handled_ok or (not delivered_remotely and not _allow_dev_otp_response()):
+        if not delivered_remotely and os.getenv("APP_ENV", APP_ENV).lower() == "production":
+            return jsonify({"error": "Failed to send OTP email. Please verify email transport configuration."}), 503
+        if not handled_ok:
+            return jsonify({"error": "Failed to dispatch verification email."}), 503
 
-    return jsonify({"pending": True, "identifier": email}), 200
+    challenge_ref = create_challenge_token(user["id"], "login", JWT_SECRET, expiry_seconds=OTP_EXPIRY * 60 + 60)
+    resp = {"pending": True, "identifier": challenge_ref, "masked_email": masked_mail}
+    if not delivered_remotely and _allow_dev_otp_response():
+        resp.update({
+            "dev_otp": otp,
+            "dev_psk": psk,
+            "notice": "Explicit dev OTP fallback enabled."
+        })
+    return jsonify(resp), 200
 
 
 @app.route('/api/login/verify', methods=['POST'])
 def verify():
+    ip_addr = request.remote_addr or "unknown"
+    if not rate_limiter.allow("login_verify", ip_addr, limit=20, window_seconds=300):
+        return jsonify({"error": "Too many verification attempts. Please try again later."}), 429
+
     data = request.json or {}
-    identifier = (data.get("identifier") or "").strip().lower()
+    raw_identifier = str(data.get("identifier") or "").strip()
     candidate_otp = str(data.get("otp", "")).strip()
     candidate_psk = str(data.get("psk", "")).strip()
 
-    if not identifier:
+    if not raw_identifier:
         return jsonify({"error": "Identifier is required"}), 400
+
+    is_token, challenge_uid, fallback_ident = decode_challenge_uid(raw_identifier, "login", JWT_SECRET)
+    if is_token and challenge_uid is None:
+        return jsonify({"error": "Invalid or expired verification session"}), 401
 
     conn = pool.get_connection()
     try:
-        is_valid, err_msg, status_code = verify_auth_challenge(conn, identifier, 'login', candidate_otp, candidate_psk)
+        lookup_ident = fallback_ident
+        if is_token:
+            c_cur = conn.cursor()
+            c_cur.execute("SELECT email FROM users WHERE id = %s", (challenge_uid,))
+            c_row = c_cur.fetchone()
+            c_cur.close()
+            if not c_row or not c_row.get("email"):
+                return jsonify({"error": "Invalid or expired session"}), 401
+            lookup_ident = c_row["email"].strip().lower()
+
+        is_valid, err_msg, status_code = verify_auth_challenge(conn, lookup_ident, 'login', candidate_otp, candidate_psk)
         if not is_valid:
             return jsonify({"error": err_msg}), status_code
 
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT id, username, email, role, password_changed_at, created_at FROM users WHERE LOWER(email)=%s OR LOWER(username)=%s",
-            (identifier, identifier)
+            "SELECT id, username, email, role, password_changed_at, created_at, COALESCE(token_version, 1) AS token_version, COALESCE(detector_token_version, 1) AS detector_token_version FROM users WHERE LOWER(email)=%s OR LOWER(username)=%s",
+            (lookup_ident, lookup_ident)
         )
         user = cursor.fetchone()
         cursor.close()
@@ -1030,9 +1175,9 @@ def verify():
     if age_info["expired"]:
         reset_token = jwt.encode(
             {
+                "token_type": "mandatory_password_reset",
                 "user_id": user["id"],
                 "username": user["username"],
-                "email": user["email"],
                 "role": role,
                 "purpose": "mandatory_password_reset",
                 "iat": datetime.now(timezone.utc),
@@ -1047,13 +1192,15 @@ def verify():
             "reset_token": reset_token,
             "user_id": user["id"],
             "username": user["username"],
-            "email": user["email"],
+            "email": mask_email(user["email"]),
             "role": role,
             "password_age_days": age_info["age_days"],
         }), 200
 
-    detector_token = create_detector_token(user["id"], user["email"])
-    jwt_token = create_token(user["id"], user["username"], user["email"], role=role)
+    tok_ver = int(user.get("token_version") or 1)
+    det_ver = int(user.get("detector_token_version") or 1)
+    detector_token = create_detector_token(user["id"], user["email"], version=det_ver)
+    jwt_token = create_token(user["id"], user["username"], None, role=role, token_version=tok_ver)
 
     return jsonify({
         "message": "Login successful",
@@ -1061,7 +1208,7 @@ def verify():
         "detector_token": detector_token,
         "user_id": user["id"],
         "username": user["username"],
-        "email": user["email"],
+        "email": mask_email(user["email"]),
         "role": role,
         "expires_in": 3600,  # 60 minutes in seconds (3600s)
         "password_changed_at": age_info["password_changed_at"],
@@ -1070,14 +1217,46 @@ def verify():
     }), 200
 
 
+@app.route('/api/logout', methods=['POST'])
+@token_required
+def logout_session():
+    user_id = g.user.get("user_id")
+    if user_id:
+        _active_detectors.pop(user_id, None)
+        try:
+            conn = pool.get_connection()
+            try:
+                _bump_user_token_versions(conn, user_id, bump_detector=False)
+                cur = conn.cursor()
+                cur.execute(
+                    "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+                    (user_id, "LOGOUT", "User signed out; JWT session invalidated server-side", request.remote_addr),
+                )
+                conn.commit()
+                cur.close()
+            finally:
+                conn.close()
+        except Exception as e:
+            print("Logout DB revocation note:", e)
+    return jsonify({"status": "logged_out"}), 200
+
+
 @app.route('/api/password/reset/request', methods=['POST'])
 def request_password_reset():
+    ip_addr = request.remote_addr or "unknown"
     data = request.json or {}
     identifier = (data.get("identifier") or data.get("username") or data.get("email") or "").strip().lower()
     if not identifier:
         return jsonify({"error": "Username or email is required"}), 400
 
+    if not rate_limiter.allow("pw_reset_ip", ip_addr, limit=8, window_seconds=900) or not rate_limiter.allow("pw_reset_id", identifier, limit=5, window_seconds=900):
+        return jsonify({"error": "Too many password reset requests. Please try again later."}), 429
+
+    generic_notice = "If a matching account exists, password reset verification credentials have been sent to its registered email."
     conn = pool.get_connection()
+    user = None
+    otp = ''.join(secrets.choice("0123456789") for _ in range(6))
+    psk = ''.join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(8))
     try:
         cursor = conn.cursor()
         cursor.execute(
@@ -1086,13 +1265,8 @@ def request_password_reset():
         )
         user = cursor.fetchone()
         cursor.close()
-        if not user:
-            return jsonify({"error": "No account found matching that username or email"}), 404
-
-        email = user["email"]
-        otp = ''.join(secrets.choice("0123456789") for _ in range(6))
-        psk = ''.join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(8))
-        store_auth_challenge(conn, email, 'password_reset', otp, psk, expiry_minutes=10)
+        if user:
+            store_auth_challenge(conn, user["email"], 'password_reset', otp, psk, expiry_minutes=10)
     except Exception as e:
         try: conn.rollback()
         except Exception: pass
@@ -1100,10 +1274,16 @@ def request_password_reset():
     finally:
         conn.close()
 
+    if not user:
+        dummy_ref = create_challenge_token(0, "password_reset", JWT_SECRET, expiry_seconds=600)
+        return jsonify({"pending": True, "identifier": dummy_ref, "message": generic_notice}), 200
+
+    email = user["email"]
+    masked_mail = mask_email(email)
     html_body = f"""
     <div style="background:#050a0e;color:#00ffcc;font-family:monospace;padding:30px;border:2px solid #00ffcc;border-radius:8px;max-width:560px;margin:0 auto;text-align:center;">
       <h2 style="margin-top:0;letter-spacing:2px;">SELECTSHANS PASSWORD RESET</h2>
-      <p>A password reset was requested for <strong>{html.escape(user['username'])}</strong> ({html.escape(email)}).</p>
+      <p>A password reset was requested for <strong>{html.escape(user['username'])}</strong> ({html.escape(masked_mail)}).</p>
       <div style="background:#0a1922;border:1px dashed #00ffcc;padding:14px;margin:16px 0;">
         <div style="font-size:12px;opacity:0.8;">RESET OTP</div>
         <div style="font-size:28px;font-weight:bold;letter-spacing:4px;">{otp}</div>
@@ -1122,50 +1302,64 @@ def request_password_reset():
         f"SelectShans Password Reset\nOTP: {otp}\nPSK: {psk}\nValid for 10 minutes.",
         html_body=html_body
     )
-    if not handled_ok:
+    if not handled_ok or (not delivered_remotely and not _allow_dev_otp_response() and os.getenv("APP_ENV", APP_ENV).lower() == "production"):
         return jsonify({"error": "Failed to send password reset OTP email."}), 503
 
-    if not delivered_remotely and APP_ENV.lower() != "production":
-        return jsonify({
-            "pending": True,
-            "identifier": email,
-            "dev_otp": otp,
-            "dev_psk": psk,
-            "notice": "Demo/Dev mode: Email offline. Reset OTP & PSK auto-provided."
-        }), 200
-
-    return jsonify({
+    challenge_ref = create_challenge_token(user["id"], "password_reset", JWT_SECRET, expiry_seconds=660)
+    resp = {
         "pending": True,
-        "identifier": email,
-        "message": "Password reset OTP and PSK sent to your registered email."
-    }), 200
+        "identifier": challenge_ref,
+        "masked_email": masked_mail,
+        "message": generic_notice
+    }
+    if not delivered_remotely and _allow_dev_otp_response():
+        resp.update({"dev_otp": otp, "dev_psk": psk, "notice": "Explicit dev OTP fallback enabled."})
+    return jsonify(resp), 200
 
 
 @app.route('/api/password/reset/confirm', methods=['POST'])
 def confirm_password_reset():
+    ip_addr = request.remote_addr or "unknown"
+    if not rate_limiter.allow("pw_reset_confirm", ip_addr, limit=15, window_seconds=900):
+        return jsonify({"error": "Too many attempts. Please try again later."}), 429
+
     data = request.json or {}
-    identifier = (data.get("identifier") or "").strip().lower()
+    raw_identifier = str(data.get("identifier") or "").strip()
     candidate_otp = str(data.get("otp", "")).strip()
     candidate_psk = str(data.get("psk", "")).strip()
     new_password = data.get("new_password") or ""
 
-    if not identifier:
+    if not raw_identifier:
         return jsonify({"error": "Identifier is required"}), 400
 
     ok_pw, pw_err = validate_password_policy(new_password)
     if not ok_pw:
         return jsonify({"error": pw_err}), 400
 
+    is_token, challenge_uid, fallback_ident = decode_challenge_uid(raw_identifier, "password_reset", JWT_SECRET)
+    if is_token and (challenge_uid is None or challenge_uid <= 0):
+        return jsonify({"error": "Invalid or expired reset session"}), 401
+
     conn = pool.get_connection()
     try:
-        is_valid, err_msg, status_code = verify_auth_challenge(conn, identifier, 'password_reset', candidate_otp, candidate_psk)
+        lookup_ident = fallback_ident
+        if is_token:
+            c_cur = conn.cursor()
+            c_cur.execute("SELECT email FROM users WHERE id = %s", (challenge_uid,))
+            c_row = c_cur.fetchone()
+            c_cur.close()
+            if not c_row or not c_row.get("email"):
+                return jsonify({"error": "Invalid or expired reset session"}), 401
+            lookup_ident = c_row["email"].strip().lower()
+
+        is_valid, err_msg, status_code = verify_auth_challenge(conn, lookup_ident, 'password_reset', candidate_otp, candidate_psk)
         if not is_valid:
             return jsonify({"error": err_msg}), status_code
 
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, username, email, password_hash FROM users WHERE LOWER(email)=%s OR LOWER(username)=%s",
-            (identifier, identifier)
+            (lookup_ident, lookup_ident)
         )
         user = cursor.fetchone()
         if not user:
@@ -1177,26 +1371,26 @@ def confirm_password_reset():
             return jsonify({"error": "New password must be different from your current password."}), 400
 
         cursor.execute(
-            "UPDATE users SET password_hash = %s, password_changed_at = CURRENT_TIMESTAMP WHERE id = %s",
+            "UPDATE users SET password_hash = %s, password_changed_at = CURRENT_TIMESTAMP, token_version = COALESCE(token_version, 1) + 1, detector_token_version = COALESCE(detector_token_version, 1) + 1 WHERE id = %s",
             (generate_password_hash(new_password), user["id"])
         )
         cursor.execute(
             "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
-            (user["id"], "PASSWORD_RESET", f"Password reset via email OTP/PSK for {user['username']}", request.remote_addr)
+            (user["id"], "PASSWORD_RESET", f"Password reset via email OTP/PSK for {user['username']}; active sessions revoked", request.remote_addr)
         )
         conn.commit()
         cursor.close()
     except Exception as e:
         try: conn.rollback()
         except Exception: pass
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Failed to reset password"}), 500
     finally:
         conn.close()
 
     send_email_safe(
         user["email"],
         "SelectShans Password Reset Confirmation",
-        f"Your SelectShans password for '{user['username']}' was successfully reset. Next mandatory rotation in {PASSWORD_MAX_AGE_DAYS} days."
+        f"Your SelectShans password for '{user['username']}' was successfully reset. All prior sessions were invalidated. Next mandatory rotation in {PASSWORD_MAX_AGE_DAYS} days."
     )
     return jsonify({"message": "Password reset successful. You can now log in with your new password."}), 200
 
@@ -1208,8 +1402,18 @@ def change_password():
     if not token or token in ('null', 'undefined', ''):
         return jsonify({"error": "Authentication token required"}), 401
 
-    payload = verify_token(token)
-    if not payload or not payload.get("user_id"):
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        tok_type = payload.get("token_type")
+        is_mandatory_reset = (payload.get("purpose") == "mandatory_password_reset" or tok_type == "mandatory_password_reset")
+        if tok_type and tok_type not in ("access", "mandatory_password_reset"):
+            return jsonify({"error": "Invalid token scope"}), 401
+        if not payload.get("user_id"):
+            return jsonify({"error": "Token invalid or expired"}), 401
+        if not is_mandatory_reset and not current_app.config.get("TESTING"):
+            if not _validate_active_session(payload.get("user_id"), payload.get("token_version"), payload.get("jti")):
+                return jsonify({"error": "Session revoked or expired. Please sign in again."}), 401
+    except Exception:
         return jsonify({"error": "Token invalid or expired"}), 401
 
     data = request.json or {}
@@ -1224,11 +1428,13 @@ def change_password():
         return jsonify({"error": pw_err}), 400
 
     user_id = payload["user_id"]
+    new_tok_ver = 1
+    new_det_ver = 1
     conn = pool.get_connection()
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT id, username, email, role, password_hash FROM users WHERE id = %s",
+            "SELECT id, username, email, role, password_hash, COALESCE(token_version, 1) AS token_version, COALESCE(detector_token_version, 1) AS detector_token_version FROM users WHERE id = %s",
             (user_id,)
         )
         user = cursor.fetchone()
@@ -1244,21 +1450,23 @@ def change_password():
             cursor.close()
             return jsonify({"error": "New password must be different from your current password."}), 400
 
+        new_tok_ver = int(user.get("token_version") or 1) + 1
+        new_det_ver = int(user.get("detector_token_version") or 1) + 1
         cursor.execute(
-            "UPDATE users SET password_hash = %s, password_changed_at = CURRENT_TIMESTAMP WHERE id = %s",
-            (generate_password_hash(new_password), user_id)
+            "UPDATE users SET password_hash = %s, password_changed_at = CURRENT_TIMESTAMP, token_version = %s, detector_token_version = %s WHERE id = %s",
+            (generate_password_hash(new_password), new_tok_ver, new_det_ver, user_id)
         )
-        action_name = "MANDATORY_PASSWORD_ROTATED" if payload.get("purpose") == "mandatory_password_reset" else "PASSWORD_CHANGED"
+        action_name = "MANDATORY_PASSWORD_ROTATED" if is_mandatory_reset else "PASSWORD_CHANGED"
         cursor.execute(
             "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
-            (user_id, action_name, f"Password updated for {user['username']} (6-month rotation policy)", request.remote_addr)
+            (user_id, action_name, f"Password updated for {user['username']} (6-month rotation policy; old sessions invalidated)", request.remote_addr)
         )
         conn.commit()
         cursor.close()
     except Exception as e:
         try: conn.rollback()
         except Exception: pass
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Failed to update password"}), 500
     finally:
         conn.close()
 
@@ -1268,26 +1476,29 @@ def change_password():
         f"Your password for '{user['username']}' has been updated. Next mandatory password rotation is in {PASSWORD_MAX_AGE_DAYS} days."
     )
 
-    if payload.get("purpose") == "mandatory_password_reset":
+    if is_mandatory_reset:
         role = user.get("role") or "user"
-        detector_token = create_detector_token(user["id"], user["email"])
-        jwt_token = create_token(user["id"], user["username"], user["email"], role=role)
+        detector_token = create_detector_token(user["id"], user["email"], version=new_det_ver)
+        jwt_token = create_token(user["id"], user["username"], None, role=role, token_version=new_tok_ver)
         return jsonify({
             "message": "Password rotated successfully. Login complete.",
             "token": jwt_token,
             "detector_token": detector_token,
             "user_id": user["id"],
             "username": user["username"],
-            "email": user["email"],
+            "email": mask_email(user["email"]),
             "role": role,
             "expires_in": 3600,
             "password_days_remaining": PASSWORD_MAX_AGE_DAYS,
             "password_max_age_days": PASSWORD_MAX_AGE_DAYS,
         }), 200
 
+    role = user.get("role") or "user"
+    fresh_token = create_token(user["id"], user["username"], None, role=role, token_version=new_tok_ver)
     return jsonify({
         "status": "success",
         "message": "Password updated successfully.",
+        "token": fresh_token,
         "password_days_remaining": PASSWORD_MAX_AGE_DAYS,
         "password_max_age_days": PASSWORD_MAX_AGE_DAYS,
     }), 200
@@ -1354,14 +1565,37 @@ def request_shikikan():
 @app.route('/api/send-email', methods=['POST'])
 @token_required
 def api_send_email():
+    if g.user.get("role") != "admin":
+        return jsonify({"error": "Administrator privileges required for outbound relay."}), 403
+    if not rate_limiter.allow("send_email", str(g.user.get("user_id")), limit=10, window_seconds=3600):
+        return jsonify({"error": "Email dispatch rate limit exceeded."}), 429
+
     data = request.json or {}
-    to_email = data.get('to')
-    subject = data.get('subject')
-    body = data.get('body')
-    
-    if not to_email or not subject or not body:
-        return jsonify({"error": "Missing required fields"}), 400
-        
+    to_email = (data.get('to') or "").strip().lower()
+    subject = str(data.get('subject') or "").strip()
+    body = str(data.get('body') or "").strip()
+
+    if not to_email or not subject or not body or not is_valid_email(to_email):
+        return jsonify({"error": "Missing or invalid required fields"}), 400
+
+    # Restrict recipients strictly to registered operators to prevent external phishing/spam relay
+    conn = pool.get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM users WHERE LOWER(email) = %s", (to_email,))
+        target_user = cursor.fetchone()
+        if not target_user:
+            cursor.close()
+            return jsonify({"error": "Recipient must be a registered operator account."}), 403
+        cursor.execute(
+            "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+            (g.user["user_id"], "ADMIN_EMAIL_DISPATCH", f"Notification dispatched to operator #{target_user['id']} ({mask_email(to_email)})", request.remote_addr)
+        )
+        conn.commit()
+        cursor.close()
+    finally:
+        conn.close()
+
     success = send_email_safe(to_email, subject, body)
     if success:
         return jsonify({"message": "Email sent successfully"}), 200
@@ -1376,33 +1610,35 @@ def api_send_email():
 @token_required
 def beta_login():
     current_user = g.user
-    
+    user_id = current_user["user_id"]
+    if not rate_limiter.allow("beta_login", str(user_id), limit=6, window_seconds=300):
+        return jsonify({"error": "Too many Shiki-kan verification requests. Please wait."}), 429
+
     data = request.json or {}
     requested_email = data.get("email", "").lower().strip()
-    
+
     if not requested_email:
         return jsonify({"error": "Email is required"}), 400
-        
-    if requested_email != current_user["email"].lower():
-        return jsonify({"error": "Unauthorized email address"}), 403
-        
-    email = requested_email
-    
+
     conn = pool.get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT dob, shikikan_access FROM users WHERE id=%s", (current_user["user_id"],))
+        cursor.execute("SELECT email, shikikan_access FROM users WHERE id=%s", (user_id,))
         user = cursor.fetchone()
         cursor.close()
 
         if not user:
             return jsonify({"error": "User not found"}), 404
-            
+
+        email = (user.get("email") or "").lower().strip()
+        if requested_email != email:
+            return jsonify({"error": "Unauthorized email address"}), 403
+
         is_admin = current_user.get("role") == "admin"
         has_shikikan = is_admin or bool(user.get("shikikan_access"))
         if not has_shikikan:
             return jsonify({"error": "Access Denied by Admin. Please request permission."}), 403
-            
+
         int_otp = ''.join(secrets.choice("0123456789") for _ in range(4))
         str_otp = ''.join(secrets.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(3))
 
@@ -1419,26 +1655,29 @@ def beta_login():
         "SelectShans Beta Terminal Access",
         f"OTP: {int_otp}\nPSK: {str_otp}\nValid for 5 minutes."
     )
-    if not handled_ok:
-        return jsonify({"error": "Failed to send Beta OTP email"}), 500
+    if not handled_ok or (not delivered_remotely and not _allow_dev_otp_response() and os.getenv("APP_ENV", APP_ENV).lower() == "production"):
+        return jsonify({"error": "Failed to send Beta OTP email"}), 503
 
-    if not delivered_remotely and APP_ENV.lower() != "production":
+    if not delivered_remotely and _allow_dev_otp_response():
         interleaved_dev = f"{int_otp[0]}{str_otp[0]}{int_otp[1]}{str_otp[1]}{int_otp[2]}{str_otp[2]}{int_otp[3]}"
         return jsonify({
-            "message": "Beta OTP generated (Dev/Demo auto-fill)",
+            "message": "Beta OTP generated (Dev fallback enabled)",
             "code": interleaved_dev
         }), 200
 
-    return jsonify({"message": "Beta OTP generated and sent to email"}), 200
+    return jsonify({"message": "Beta OTP generated and sent to email", "masked_email": mask_email(email)}), 200
 
 @app.route('/api/beta/verify', methods=['POST'])
 @token_required
 def beta_verify():
     current_user = g.user
+    user_id = current_user["user_id"]
+    if not rate_limiter.allow("beta_verify", str(user_id), limit=10, window_seconds=300):
+        return jsonify({"error": "Too many attempts"}), 429
+
     data = request.json or {}
     interleaved_code = str(data.get("code", "")).strip()
-    email = current_user["email"].lower()
-    
+
     if len(interleaved_code) != 7:
         return jsonify({"error": "Invalid GHOST Layer Code format"}), 401
 
@@ -1447,6 +1686,7 @@ def beta_verify():
 
     conn = pool.get_connection()
     try:
+        email = _resolve_user_email(conn, user_id, current_user).lower().strip()
         is_valid, err_msg, status_code = verify_auth_challenge(conn, email, 'beta', cand_int, cand_str)
         if not is_valid:
             if "expired" in (err_msg or "").lower():
@@ -1458,57 +1698,445 @@ def beta_verify():
             return jsonify({"error": "Invalid GHOST Layer Code"}), 401
     finally:
         conn.close()
-    
-    # Generate a special beta token
+
+    # Generate a user-bound, type-scoped beta token
     beta_token = jwt.encode(
-        {"user_id": current_user["user_id"], "beta_access": True, "exp": datetime.now(timezone.utc) + timedelta(hours=2)},
+        {
+            "token_type": "beta_access",
+            "user_id": user_id,
+            "beta_access": True,
+            "jti": secrets.token_hex(8),
+            "exp": datetime.now(timezone.utc) + timedelta(hours=2),
+        },
         os.getenv("JWT_SECRET"),
         algorithm="HS256"
     )
-    
+
     return jsonify({"message": "GHOST Layer Access Granted", "beta_token": beta_token}), 200
 
 # =====================================================
 # TERMINAL ROUTES
 # =====================================================
 
+RANSOM_EXTENSIONS_SET = {
+    ".locked", ".crypto", ".enc", ".crypt", ".wnry", ".vault", ".crypted",
+    ".ransom", ".locky", ".cerber", ".zepto", ".ryuk", ".blackcat", ".darkside",
+}
+COMPRESSED_EXTENSIONS_SET = {
+    ".zip", ".gz", ".7z", ".rar", ".png", ".jpg", ".jpeg", ".mp4", ".pdf", ".docx", ".xlsx",
+}
+
+
+def _calc_bytes_entropy(data_bytes):
+    if not data_bytes:
+        return 0.0
+    sample = data_bytes[:65536]
+    length = len(sample)
+    counts = {}
+    for b in sample:
+        counts[b] = counts.get(b, 0) + 1
+    entropy = 0.0
+    for c in counts.values():
+        p = c / length
+        entropy -= p * math.log2(p)
+    return round(entropy, 2)
+
+
+def _scan_local_folder_snapshot(folder_path, max_items=200):
+    items = []
+    if not folder_path or not os.path.isdir(folder_path):
+        return None
+    base_len = len(folder_path.rstrip("\\/"))
+    for root, dirs, files in os.walk(folder_path):
+        dirs.sort()
+        files.sort()
+        for d in dirs:
+            if len(items) >= max_items:
+                break
+            full_d = os.path.join(root, d)
+            rel = full_d[base_len:].lstrip("\\/").replace("\\", "/")
+            if rel:
+                items.append({
+                    "path": rel,
+                    "kind": "dir",
+                    "size": 0,
+                    "ext": "",
+                    "entropy": None,
+                    "is_canary": False,
+                })
+        for f in files:
+            if len(items) >= max_items:
+                break
+            full_f = os.path.join(root, f)
+            rel = full_f[base_len:].lstrip("\\/").replace("\\", "/")
+            if not rel:
+                continue
+            ext = os.path.splitext(f)[1].lower()
+            try:
+                size = os.path.getsize(full_f)
+                with open(full_f, "rb") as fh:
+                    entropy = _calc_bytes_entropy(fh.read(65536))
+            except Exception:
+                size = 0
+                entropy = 0.0
+            items.append({
+                "path": rel,
+                "kind": "file",
+                "size": size,
+                "ext": ext,
+                "entropy": entropy,
+                "is_canary": (f == ".selectshans_canary_decoy.xlsx"),
+            })
+        if len(items) >= max_items:
+            break
+    return {
+        "root": folder_path,
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "items": items,
+    }
+
+
+def _format_bytes(num_bytes):
+    size = float(max(0, num_bytes or 0))
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024.0 or unit == "GB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{int(num_bytes or 0)} B"
+
+
+def _load_shikikan_folder_context(user_id):
+    monitored_folder = _agent_folders.get(user_id, "")
+    snapshot = _folder_snapshots.get(user_id)
+    agent_enabled = True
+    lockdown_active = False
+    activities = []
+    unresolved_alerts = 0
+
+    conn = pool.get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT monitored_folder, folder_snapshot, agent_enabled, lockdown_active FROM users WHERE id = %s",
+            (user_id,),
+        )
+        user_row = cursor.fetchone()
+        if user_row:
+            if user_row.get("monitored_folder"):
+                monitored_folder = user_row["monitored_folder"]
+            if snapshot is None and user_row.get("folder_snapshot"):
+                raw_snap = user_row["folder_snapshot"]
+                if isinstance(raw_snap, str):
+                    try:
+                        raw_snap = json.loads(raw_snap)
+                    except Exception:
+                        raw_snap = None
+                snapshot = _sanitize_folder_snapshot(raw_snap)
+            agent_enabled = bool(user_row.get("agent_enabled", True))
+            lockdown_active = bool(user_row.get("lockdown_active", False))
+
+        cursor.execute("""
+            SELECT event_type, directory, target_file, severity, score, event_count, details, created_at
+            FROM detector_activities
+            WHERE user_id = %s
+            ORDER BY created_at DESC LIMIT 200
+        """, (user_id,))
+        activities = cursor.fetchall() or []
+
+        cursor.execute("SELECT COUNT(*) AS cnt FROM alerts WHERE resolved = FALSE AND (user_id = %s OR user_id IS NULL)", (user_id,))
+        alert_row = cursor.fetchone()
+        if alert_row:
+            unresolved_alerts = int(alert_row.get("cnt", 0) or 0)
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        conn.close()
+
+    if (snapshot is None or not snapshot.get("items")) and monitored_folder and os.path.isdir(monitored_folder):
+        local_snap = _scan_local_folder_snapshot(monitored_folder)
+        if local_snap is not None:
+            snapshot = local_snap
+
+    last_seen = _active_detectors.get(user_id)
+    seconds_ago = (datetime.now(timezone.utc) - last_seen).total_seconds() if last_seen else None
+    is_online = bool(agent_enabled and not lockdown_active and seconds_ago is not None and seconds_ago <= 30)
+
+    return {
+        "monitored_folder": monitored_folder or (snapshot.get("root") if snapshot else "") or "",
+        "snapshot": snapshot or {"root": monitored_folder or "", "captured_at": None, "items": []},
+        "agent_enabled": agent_enabled,
+        "lockdown_active": lockdown_active,
+        "is_online": is_online,
+        "activities": activities,
+        "unresolved_alerts": unresolved_alerts,
+    }
+
+
+def _render_shikikan_architecture(ctx):
+    folder = ctx["monitored_folder"] or "Not selected"
+    snap = ctx["snapshot"]
+    items = snap.get("items") or []
+    agent_state = "ONLINE (Continuous)" if ctx["is_online"] else ("REVOKED / LOCKED" if (not ctx["agent_enabled"] or ctx["lockdown_active"]) else "STANDBY / OFFLINE")
+    captured_at = snap.get("captured_at") or "Awaiting FolderGuard telemetry ping"
+
+    lines = [
+        "MONITORED FOLDER ARCHITECTURE",
+        "============================================================",
+        f"  Target Path      : {folder}",
+        f"  Agent State      : {agent_state}",
+        f"  Snapshot Time    : {captured_at}",
+    ]
+
+    if not items:
+        lines.extend([
+            "",
+            "  No folder tree snapshot has been received yet.",
+            "  Start the FolderGuard endpoint agent from Host Activity and select a target folder.",
+        ])
+        return "\n".join(lines)
+
+    dirs = [i for i in items if i.get("kind") == "dir"]
+    files = [i for i in items if i.get("kind") != "dir"]
+    total_size = sum(int(f.get("size") or 0) for f in files)
+    canary_files = [f for f in files if f.get("is_canary")]
+    canary_status = f"ARMED ({len(canary_files)} decoy)" if canary_files else "NOT DETECTED"
+
+    lines.append(f"  Canary Integrity : {canary_status}")
+    lines.append(f"  Structure Totals : {len(dirs)} directories | {len(files)} files | {_format_bytes(total_size)}")
+    lines.append("")
+    lines.append(f"  {folder}")
+
+    sorted_items = sorted(items, key=lambda x: x.get("path", "").lower())
+    for item in sorted_items:
+        rel = item.get("path", "")
+        parts = [p for p in rel.split("/") if p]
+        depth = max(0, len(parts) - 1)
+        name = parts[-1] if parts else rel
+        indent = "  " + ("|   " * depth) + "|-- "
+        if item.get("kind") == "dir":
+            lines.append(f"{indent}[DIR] {name}/")
+        else:
+            size_str = _format_bytes(item.get("size"))
+            ext = item.get("ext") or "(none)"
+            ent = item.get("entropy")
+            ent_str = f"H={ent:.2f}" if isinstance(ent, (int, float)) else "H=--"
+            flags = []
+            if item.get("is_canary"):
+                flags.append("CANARY")
+            if ext in RANSOM_EXTENSIONS_SET:
+                flags.append("RANSOM-EXT")
+            if isinstance(ent, (int, float)) and ent >= 7.2 and ext not in COMPRESSED_EXTENSIONS_SET:
+                flags.append("HIGH-ENTROPY")
+            flag_str = f"  <{' | '.join(flags)}>" if flags else ""
+            lines.append(f"{indent}{name}  ({size_str}, ext={ext}, {ent_str}){flag_str}")
+
+    return "\n".join(lines)
+
+
+def _render_shikikan_system_health(ctx):
+    folder = ctx["monitored_folder"] or "Not selected"
+    snap = ctx["snapshot"]
+    items = snap.get("items") or []
+    files = [i for i in items if i.get("kind") != "dir"]
+    activities = ctx["activities"]
+    agent_state = "ONLINE" if ctx["is_online"] else ("REVOKED / LOCKDOWN" if (not ctx["agent_enabled"] or ctx["lockdown_active"]) else "OFFLINE")
+
+    entropies = [float(f["entropy"]) for f in files if isinstance(f.get("entropy"), (int, float))]
+    if entropies:
+        min_ent = min(entropies)
+        avg_ent = sum(entropies) / len(entropies)
+        max_ent = max(entropies)
+    else:
+        min_ent = avg_ent = max_ent = 0.0
+
+    high_entropy_files = [
+        f for f in files
+        if isinstance(f.get("entropy"), (int, float))
+        and float(f["entropy"]) >= 7.2
+        and (f.get("ext") or "") not in COMPRESSED_EXTENSIONS_SET
+    ]
+    ransom_ext_files = [f for f in files if (f.get("ext") or "") in RANSOM_EXTENSIONS_SET]
+
+    sev_rank = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
+    grouped = {}
+    for act in activities:
+        etype = (act.get("event_type") or "unknown").strip()
+        sev = (act.get("severity") or "MEDIUM").upper()
+        score = int(act.get("score") or 0)
+        count_val = int(act.get("event_count") or 1)
+        g_entry = grouped.setdefault(etype, {
+            "occurrences": 0,
+            "event_count": 0,
+            "max_severity": "LOW",
+            "max_score": 0,
+            "latest_file": act.get("target_file") or "-",
+            "latest_details": act.get("details") or "",
+        })
+        g_entry["occurrences"] += 1
+        g_entry["event_count"] += count_val
+        if sev_rank.get(sev, 0) > sev_rank.get(g_entry["max_severity"], 0):
+            g_entry["max_severity"] = sev
+        if score > g_entry["max_score"]:
+            g_entry["max_score"] = score
+
+    penalty = 0
+    for act in activities[:50]:
+        sev = (act.get("severity") or "MEDIUM").upper()
+        if sev == "CRITICAL":
+            penalty += 18
+        elif sev == "HIGH":
+            penalty += 10
+        elif sev == "MEDIUM":
+            penalty += 5
+        else:
+            penalty += 2
+    penalty = min(penalty, 60)
+    penalty += min(len(high_entropy_files) * 12, 24)
+    penalty += min(len(ransom_ext_files) * 15, 30)
+    if ctx["lockdown_active"]:
+        penalty += 15
+    if ctx["unresolved_alerts"] > 0:
+        penalty += min(ctx["unresolved_alerts"] * 4, 16)
+
+    safety_score = max(0, min(100, 100 - penalty))
+    if safety_score >= 85:
+        safety_tier = "SAFE (OPTIMAL INTEGRITY)"
+    elif safety_score >= 60:
+        safety_tier = "GUARDED (ELEVATED WATCH)"
+    elif safety_score >= 35:
+        safety_tier = "DEGRADED (ANOMALIES ACTIVE)"
+    else:
+        safety_tier = "CRITICAL (COMPROMISE RISK)"
+
+    lines = [
+        "SYSTEM HEALTH — MONITORED FOLDER TELEMETRY",
+        "============================================================",
+        f"  Monitored Folder : {folder}",
+        f"  Agent Status     : {agent_state}",
+        f"  System Lockdown  : {'ACTIVE' if ctx['lockdown_active'] else 'CLEAR'}",
+        f"  Safety Score     : {safety_score}/100  [{safety_tier}]",
+        "",
+        "[1] ENTROPY COLLECTION",
+        f"  Files Analyzed   : {len(files)} ({len(entropies)} entropy samples)",
+        f"  Shannon Range    : Min={min_ent:.2f} | Avg={avg_ent:.2f} | Max={max_ent:.2f} (Scale: 0.00 - 8.00)",
+        f"  Suspicious Files : {len(high_entropy_files)} high-entropy (>=7.20), {len(ransom_ext_files)} ransomware-ext",
+    ]
+
+    if files:
+        sorted_files = sorted(
+            files,
+            key=lambda f: float(f["entropy"]) if isinstance(f.get("entropy"), (int, float)) else -1.0,
+            reverse=True,
+        )
+        for f in sorted_files[:25]:
+            ent = f.get("entropy")
+            ent_val = float(ent) if isinstance(ent, (int, float)) else 0.0
+            ext = f.get("ext") or ""
+            if ext in RANSOM_EXTENSIONS_SET or (ent_val >= 7.2 and ext not in COMPRESSED_EXTENSIONS_SET):
+                tag = "CRITICAL"
+            elif ent_val >= 6.0:
+                tag = "ELEVATED"
+            else:
+                tag = "NORMAL"
+            lines.append(f"    - {f.get('path')} : {ent_val:.2f}/8.00 [{tag}]")
+        if len(files) > 25:
+            lines.append(f"    ... +{len(files) - 25} more files in folder")
+    else:
+        lines.append("    No file entropy samples captured yet.")
+
+    lines.extend([
+        "",
+        "[2] ANOMALIES FOUND (BY TYPE)",
+        f"  Total Events     : {len(activities)} logged ({len(grouped)} unique types) | Unresolved Alerts: {ctx['unresolved_alerts']}",
+    ])
+
+    if grouped:
+        for etype, info in sorted(grouped.items(), key=lambda kv: (sev_rank.get(kv[1]["max_severity"], 0), kv[1]["occurrences"]), reverse=True):
+            label = etype.replace("_", " ").upper()
+            lines.append(
+                f"    - {label} : {info['occurrences']} alert(s) | Severity={info['max_severity']} | PeakScore={info['max_score']}/100 | Target={info['latest_file']}"
+            )
+    else:
+        lines.append("    No anomalous events detected for this monitored folder.")
+
+    return "\n".join(lines)
+
+
 @app.route('/api/beta/terminal', methods=['POST'])
 @token_required
 def beta_terminal():
     current_user = g.user
+    user_id = current_user.get("user_id")
     beta_token = request.headers.get("X-Beta-Token")
     if not beta_token:
         return jsonify({"error": "Beta token required"}), 403
-        
+
     try:
         decoded = jwt.decode(
-            beta_token, 
-            os.getenv("JWT_SECRET"), 
+            beta_token,
+            os.getenv("JWT_SECRET"),
             algorithms=["HS256"]
         )
+        tok_type = decoded.get("token_type")
+        if tok_type and tok_type != "beta_access":
+            return jsonify({"error": "Invalid Beta token scope"}), 403
         if not decoded.get("beta_access"):
             return jsonify({"error": "Invalid Beta token"}), 403
-    except Exception as e:
+        if int(decoded.get("user_id") or -1) != int(user_id):
+            return jsonify({"error": "Beta token does not match authenticated user"}), 403
+    except Exception:
         return jsonify({"error": "Invalid Beta token"}), 403
-        
-    data = request.json
+
+    if not current_app.config.get("TESTING"):
+        conn_chk = pool.get_connection()
+        try:
+            c_chk = conn_chk.cursor()
+            c_chk.execute("SELECT role, shikikan_access FROM users WHERE id = %s", (user_id,))
+            u_chk = c_chk.fetchone()
+            c_chk.close()
+            if not u_chk or (u_chk.get("role") != "admin" and not bool(u_chk.get("shikikan_access"))):
+                return jsonify({"error": "Shiki-kan clearance revoked or not granted."}), 403
+        finally:
+            conn_chk.close()
+
+    data = request.json or {}
     command = data.get("command", "").strip().lower()
     
     if command == "help":
-        return jsonify({"output": "Available commands:\n  help        - Show this help\n  status      - Show system health\n  architecture - Display internal layer structure\n  processes    - View whitelist processes"})
-    elif command == "status":
-        return jsonify({"output": "System Health:\n  CPU: 12%\n  Memory: 45%\n  Beta Layer: ACTIVE\n  Encryption Lab: SECURE"})
+        return jsonify({"output": (
+            "Available Shiki-kan commands:\n"
+            "  help          - Show available Shiki-kan commands\n"
+            "  architecture  - Display internal structure of the monitored folder\n"
+            "  status        - Show System Health (entropies, anomalies, safety score)\n"
+            "  processes     - View limited core & FolderGuard process summary"
+        )})
     elif command == "architecture":
-        return jsonify({"output": "SelectShans Architecture:\n  [Layer Alpha] Frontend UI (Public)\n  [Layer Beta] Real-time Core (MFA Secured)\n  [Detector] FolderGuard Agent\n  [DataStore] Supabase PostgreSQL Instance"})
+        try:
+            ctx = _load_shikikan_folder_context(user_id)
+            return jsonify({"output": _render_shikikan_architecture(ctx)})
+        except Exception as e:
+            return jsonify({"error": str(e)}), 500
+    elif command in ("status", "health", "system health"):
+        try:
+            ctx = _load_shikikan_folder_context(user_id)
+            return jsonify({"output": _render_shikikan_system_health(ctx)})
+        except Exception as e:
+            return jsonify({"error": str(e)}), 500
     elif command == "processes":
         conn = pool.get_connection()
+        cursor = conn.cursor()
         try:
-            cursor = conn.cursor()
-            cursor.execute("SELECT process_name, description FROM process_whitelist")
+            cursor.execute("SELECT process_name, description FROM process_whitelist ORDER BY id ASC LIMIT 4")
             processes = cursor.fetchall()
-            out = "Whitelisted Processes:\n"
+            last_seen = _active_detectors.get(user_id)
+            agent_online = bool(last_seen and (datetime.now(timezone.utc) - last_seen).total_seconds() <= 30)
+            monitored = _agent_folders.get(user_id) or "Not bound"
+            out = "Limited Shiki-kan Processes (Top 4 Core + FolderGuard):\n"
             for p in processes:
                 out += f"  - {p['process_name']} ({p['description']})\n"
+            out += f"  - FolderGuard-Agent ({'ONLINE' if agent_online else 'STANDBY'} :: {monitored})\n"
             return jsonify({"output": out})
         except Exception as e:
             try: conn.rollback()
@@ -1539,12 +2167,12 @@ def detector_download():
     backend_url = os.getenv("BACKEND_API_URL", request.url_root.rstrip("/"))
 
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        # Dynamic user-scoped config
+        # Dynamic user-scoped config (masked email to keep PII out of downloaded ZIP)
         client_config = {
             "api_base": backend_url,
             "user_id": info["user_id"],
             "token": token,
-            "email": info["email"]
+            "email": mask_email(info["email"])
         }
         zf.writestr("config.json", json.dumps(client_config, indent=2))
 
@@ -1586,12 +2214,19 @@ def serve_agent_ps1():
     # Support external backend URL passed explicitly via query param or env var or request.url_root
     custom_server = request.args.get("server")
     if custom_server and custom_server.strip():
-        backend_url = custom_server.strip().rstrip("/")
+        validated_url = validate_agent_server_url(custom_server)
+        if not validated_url:
+            return "# Error: Invalid server URL parameter.", 400, {'Content-Type': 'text/plain; charset=utf-8'}
+        backend_url = validated_url
     else:
-        backend_url = os.getenv("BACKEND_API_URL", request.url_root.rstrip("/"))
+        raw_default = os.getenv("BACKEND_API_URL", request.url_root.rstrip("/"))
+        backend_url = validate_agent_server_url(raw_default) or "http://127.0.0.1:5000"
 
     predefined_folder = request.args.get("folder", "").strip()
+    if any(ch in predefined_folder for ch in ['\r', '\n', ';', '|', '&', '$', '`', '"']):
+        return "# Error: Invalid folder parameter.", 400, {'Content-Type': 'text/plain; charset=utf-8'}
     predefined_folder_escaped = predefined_folder.replace("`", "``").replace('"', '`"').replace("$", "`$")
+    masked_operator = mask_email(info['email'])
 
     ps_script = f"""# ============================================================
 # SelectShans FolderGuard - Endpoint Monitoring Agent
@@ -1605,7 +2240,7 @@ Write-Host ""
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "   SelectShans FolderGuard - Endpoint Monitoring Agent      " -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "[*] Endpoint User ID: {info['user_id']} ({info['email']})" -ForegroundColor Gray
+Write-Host "[*] Endpoint User ID: {info['user_id']} ({masked_operator})" -ForegroundColor Gray
 Write-Host "[*] Target Server:    $ServerUrl" -ForegroundColor Gray
 
 # Verify backend connectivity before starting
@@ -1668,29 +2303,93 @@ if (-not (Test-Path $WatchFolder)) {{
 $WatchFolder = (Resolve-Path $WatchFolder).Path
 Write-Host "[+] Protected Folder: $WatchFolder" -ForegroundColor Green
 
-# ------------------------------------------------------------
-# Step 2: Re-authorize & Handshake Ping to Backend
-# ------------------------------------------------------------
-try {{
-    $pingJson = @{{ token = $DetectorToken; folder = $WatchFolder; authorize = $true }} | ConvertTo-Json
-    $res = Invoke-RestMethod -Uri "$ServerUrl/api/detector/ping" -Method Post -Body $pingJson -ContentType "application/json" -TimeoutSec 8
-    if ($res.status -eq "pong") {{
-        Write-Host "[+] Connected to SOC Backend ($ServerUrl). Telemetry ACTIVE." -ForegroundColor Green
+$canaryName = ".selectshans_canary_decoy.xlsx"
+$canaryPath = Join-Path $WatchFolder $canaryName
+
+function Get-FileEntropy($path) {{
+    try {{
+        if (-not (Test-Path $path -PathType Leaf)) {{ return 0.0 }}
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        if ($bytes.Length -eq 0) {{ return 0.0 }}
+        $sampleLen = [Math]::Min($bytes.Length, 65536)
+        $counts = New-Object int[] 256
+        for ($i = 0; $i -lt $sampleLen; $i++) {{
+            $counts[$bytes[$i]]++
+        }}
+        $entropy = 0.0
+        for ($b = 0; $b -lt 256; $b++) {{
+            if ($counts[$b] -gt 0) {{
+                $p = $counts[$b] / [double]$sampleLen
+                $entropy -= $p * [Math]::Log($p, 2)
+            }}
+        }}
+        return [Math]::Round($entropy, 2)
+    }} catch {{
+        return 0.0
     }}
-}} catch {{
-    Write-Host "[!] Error reaching $ServerUrl/api/detector/ping: $($_.Exception.Message)" -ForegroundColor Red
+}}
+
+function Get-FolderSnapshot($RootFolder) {{
+    $itemsList = [System.Collections.Generic.List[object]]::new()
+    try {{
+        $normRoot = $RootFolder.TrimEnd('\', '/')
+        $entries = Get-ChildItem -Path $RootFolder -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 200
+        foreach ($entry in $entries) {{
+            if ($entry.FullName.Length -le $normRoot.Length) {{ continue }}
+            $rel = $entry.FullName.Substring($normRoot.Length).TrimStart('\', '/').Replace('\', '/')
+            if ([string]::IsNullOrWhiteSpace($rel)) {{ continue }}
+            if ($entry.PSIsContainer) {{
+                $itemsList.Add(@{{
+                    path = $rel
+                    kind = "dir"
+                    size = 0
+                    ext = ""
+                    entropy = $null
+                    is_canary = $false
+                }})
+            }} else {{
+                $fExt = [System.IO.Path]::GetExtension($entry.Name).ToLower()
+                $fEnt = Get-FileEntropy $entry.FullName
+                $itemsList.Add(@{{
+                    path = $rel
+                    kind = "file"
+                    size = [long]$entry.Length
+                    ext = $fExt
+                    entropy = $fEnt
+                    is_canary = ($entry.Name -eq $canaryName)
+                }})
+            }}
+        }}
+    }} catch {{ }}
+    return @{{
+        root = $RootFolder
+        captured_at = ([datetime]::UtcNow.ToString("o"))
+        items = @($itemsList.ToArray())
+    }}
 }}
 
 # ------------------------------------------------------------
-# Step 3: Deploy Canary Decoy File
+# Step 2: Deploy Canary Decoy File
 # ------------------------------------------------------------
-$canaryName = ".selectshans_canary_decoy.xlsx"
-$canaryPath = Join-Path $WatchFolder $canaryName
 try {{
     [System.IO.File]::WriteAllText($canaryPath, "SELECTSHANS_CANARY_INTEGRITY_CHECK_DO_NOT_MODIFY")
     Write-Host "[+] Canary decoy armed: $canaryPath" -ForegroundColor Green
 }} catch {{
     Write-Host "[!] Could not deploy canary in $WatchFolder" -ForegroundColor Yellow
+}}
+
+# ------------------------------------------------------------
+# Step 3: Re-authorize & Handshake Ping with Folder Snapshot
+# ------------------------------------------------------------
+try {{
+    $initialSnapshot = Get-FolderSnapshot $WatchFolder
+    $pingJson = @{{ token = $DetectorToken; folder = $WatchFolder; authorize = $true; snapshot = $initialSnapshot }} | ConvertTo-Json -Depth 6 -Compress
+    $res = Invoke-RestMethod -Uri "$ServerUrl/api/detector/ping" -Method Post -Body $pingJson -ContentType "application/json" -TimeoutSec 10
+    if ($res.status -eq "pong") {{
+        Write-Host "[+] Connected to SOC Backend ($ServerUrl). Telemetry ACTIVE ($($initialSnapshot.items.Count) items indexed)." -ForegroundColor Green
+    }}
+}} catch {{
+    Write-Host "[!] Error reaching $ServerUrl/api/detector/ping: $($_.Exception.Message)" -ForegroundColor Red
 }}
 
 # ------------------------------------------------------------
@@ -1748,29 +2447,6 @@ $writeTimes = [System.Collections.Generic.List[datetime]]::new()
 $deleteTimes = [System.Collections.Generic.List[datetime]]::new()
 $lastAlertByKey = @{{}}
 
-function Get-FileEntropy($path) {{
-    try {{
-        if (-not (Test-Path $path -PathType Leaf)) {{ return 0.0 }}
-        $bytes = [System.IO.File]::ReadAllBytes($path)
-        if ($bytes.Length -eq 0) {{ return 0.0 }}
-        $sampleLen = [Math]::Min($bytes.Length, 65536)
-        $counts = New-Object int[] 256
-        for ($i = 0; $i -lt $sampleLen; $i++) {{
-            $counts[$bytes[$i]]++
-        }}
-        $entropy = 0.0
-        for ($b = 0; $b -lt 256; $b++) {{
-            if ($counts[$b] -gt 0) {{
-                $p = $counts[$b] / [double]$sampleLen
-                $entropy -= $p * [Math]::Log($p, 2)
-            }}
-        }}
-        return [Math]::Round($entropy, 2)
-    }} catch {{
-        return 0.0
-    }}
-}}
-
 function Send-SecurityAlert($EventType, $TargetFile, $Severity, $Score, $Details, $EventCount) {{
     $key = "$EventType|$TargetFile"
     $now = [datetime]::UtcNow
@@ -1811,7 +2487,9 @@ $tick = 0
 try {{
     while ($true) {{
         $item = $null
+        $hadEvents = $false
         while ($eventQueue.TryDequeue([ref]$item)) {{
+            $hadEvents = $true
             $fullPath = $item.FullPath
             $oldPath = $item.OldPath
             $fileName = [System.IO.Path]::GetFileName($fullPath)
@@ -1862,11 +2540,15 @@ try {{
 
         Start-Sleep -Milliseconds 250
         $tick++
+        if ($hadEvents -and $tick -lt 18) {{
+            $tick = 18
+        }}
         if ($tick -ge 20) {{
             $tick = 0
             try {{
-                $pingJson = @{{ token = $DetectorToken; folder = $WatchFolder }} | ConvertTo-Json
-                $pingRes = Invoke-RestMethod -Uri "$ServerUrl/api/detector/ping" -Method Post -Body $pingJson -ContentType "application/json" -TimeoutSec 5
+                $snap = Get-FolderSnapshot $WatchFolder
+                $pingJson = @{{ token = $DetectorToken; folder = $WatchFolder; snapshot = $snap }} | ConvertTo-Json -Depth 6 -Compress
+                $pingRes = Invoke-RestMethod -Uri "$ServerUrl/api/detector/ping" -Method Post -Body $pingJson -ContentType "application/json" -TimeoutSec 8
                 if ($pingRes.enabled -eq $false) {{
                     Write-Host "`n[!] Agent permission was revoked or System Lockdown activated from Dashboard. Stopping agent." -ForegroundColor Yellow
                     break
@@ -1921,10 +2603,10 @@ def detector_log():
 
         if event_type == "mass_rename":
             cursor.execute("""
-                INSERT INTO alerts (severity, process_name, pid, trigger_reason, action_taken, resolved)
-                VALUES ('CRITICAL', 'FolderGuard Agent', %s, %s, 'Process Flagged & Security Alert Dispatched', FALSE)
+                INSERT INTO alerts (user_id, severity, process_name, pid, trigger_reason, action_taken, resolved)
+                VALUES (%s, 'CRITICAL', 'FolderGuard Agent', %s, %s, 'Process Flagged & Security Alert Dispatched', FALSE)
                 RETURNING id
-            """, (count, f"Mass rename in {directory}"))
+            """, (user_id, count, f"Mass rename in {directory}"))
             _ = cursor.fetchone()
 
         conn.commit()
@@ -1941,7 +2623,7 @@ def detector_log():
     # 🔥 CRITICAL EMAIL TRIGGER
     if event_type == "mass_rename":
 
-        print("Triggering email to:", user_email)
+        print("Triggering email to:", mask_email(user_email))
 
         success = send_email_safe(
             user_email,
@@ -2027,10 +2709,10 @@ def detector_sync_activities():
                     trigger_reason = f"{last_event_msg} | {details[:160]}"
                 
                 cursor.execute("""
-                    INSERT INTO alerts (severity, process_name, pid, trigger_reason, action_taken, resolved)
-                    VALUES (%s, %s, %s, %s, %s, FALSE)
+                    INSERT INTO alerts (user_id, severity, process_name, pid, trigger_reason, action_taken, resolved)
+                    VALUES (%s, %s, %s, %s, %s, %s, FALSE)
                     RETURNING id
-                """, (severity, process_name, event_count, trigger_reason, action_taken))
+                """, (user_id, severity, process_name, event_count, trigger_reason, action_taken))
                 _ = cursor.fetchone()
 
         conn.commit()
@@ -2044,7 +2726,7 @@ def detector_sync_activities():
 
     # 🔥 TRIGGER WEBSITE EMAIL TO USER IF CRITICAL ANOMALOUS ACTIVITY WAS SYNCED
     if critical_found:
-        print(f"Triggering website email notification to {user_email} for synced anomalous activity...")
+        print(f"Triggering website email notification to {mask_email(user_email)} for synced anomalous activity...")
         send_email_safe(
             user_email,
             "[ALERT] SelectShans: Anomalous Activity Detected in Monitored Folder",
@@ -2103,6 +2785,45 @@ def get_detector_activities():
 
 
 _agent_folders = {}  # user_id -> monitored folder path
+_folder_snapshots = {}  # user_id -> latest folder architecture & entropy snapshot
+
+
+def _sanitize_folder_snapshot(raw_snapshot):
+    if not isinstance(raw_snapshot, dict):
+        return None
+    raw_items = raw_snapshot.get("items")
+    if not isinstance(raw_items, list):
+        return None
+    items = []
+    for entry in raw_items[:250]:
+        if not isinstance(entry, dict):
+            continue
+        rel_path = str(entry.get("path") or "").strip().replace("\\", "/")
+        if not rel_path:
+            continue
+        kind = "dir" if str(entry.get("kind") or "").lower() == "dir" else "file"
+        ent_val = entry.get("entropy")
+        try:
+            entropy = round(float(ent_val), 2) if ent_val is not None and kind == "file" else None
+        except (TypeError, ValueError):
+            entropy = None
+        try:
+            size = int(entry.get("size") or 0) if kind == "file" else 0
+        except (TypeError, ValueError):
+            size = 0
+        items.append({
+            "path": rel_path,
+            "kind": kind,
+            "size": size,
+            "ext": str(entry.get("ext") or "").lower(),
+            "entropy": entropy,
+            "is_canary": bool(entry.get("is_canary")),
+        })
+    return {
+        "root": str(raw_snapshot.get("root") or "").strip(),
+        "captured_at": str(raw_snapshot.get("captured_at") or datetime.now(timezone.utc).isoformat()),
+        "items": items,
+    }
 
 
 @app.route('/api/detector/ping', methods=['POST'])
@@ -2117,9 +2838,16 @@ def detector_ping():
     user_id = info["user_id"]
     folder = (data.get("folder") or "").strip()
     authorize = bool(data.get("authorize"))
+    snapshot = _sanitize_folder_snapshot(data.get("snapshot"))
 
     if folder:
         _agent_folders[user_id] = folder
+    if snapshot is not None:
+        if not snapshot.get("root") and folder:
+            snapshot["root"] = folder
+        _folder_snapshots[user_id] = snapshot
+
+    snapshot_json = json.dumps(snapshot) if snapshot is not None else None
 
     agent_enabled = True
     lockdown_active = False
@@ -2128,16 +2856,29 @@ def detector_ping():
         try:
             cursor = conn.cursor()
             if authorize:
-                cursor.execute(
-                    "UPDATE users SET agent_enabled = TRUE, lockdown_active = FALSE, monitored_folder = COALESCE(NULLIF(%s, ''), monitored_folder) WHERE id = %s",
-                    (folder, user_id)
-                )
+                # Never allow an unverified endpoint ping to override an OTP-locked system lockdown
+                if snapshot_json is not None:
+                    cursor.execute(
+                        "UPDATE users SET agent_enabled = CASE WHEN COALESCE(lockdown_active, FALSE) THEN FALSE ELSE TRUE END, monitored_folder = COALESCE(NULLIF(%s, ''), monitored_folder), folder_snapshot = %s::jsonb WHERE id = %s",
+                        (folder, snapshot_json, user_id)
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE users SET agent_enabled = CASE WHEN COALESCE(lockdown_active, FALSE) THEN FALSE ELSE TRUE END, monitored_folder = COALESCE(NULLIF(%s, ''), monitored_folder) WHERE id = %s",
+                        (folder, user_id)
+                    )
                 conn.commit()
-            elif folder:
-                cursor.execute(
-                    "UPDATE users SET monitored_folder = %s WHERE id = %s AND (monitored_folder IS DISTINCT FROM %s)",
-                    (folder, user_id, folder)
-                )
+            elif folder or snapshot_json is not None:
+                if snapshot_json is not None:
+                    cursor.execute(
+                        "UPDATE users SET monitored_folder = COALESCE(NULLIF(%s, ''), monitored_folder), folder_snapshot = %s::jsonb WHERE id = %s",
+                        (folder, snapshot_json, user_id)
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE users SET monitored_folder = %s WHERE id = %s AND (monitored_folder IS DISTINCT FROM %s)",
+                        (folder, user_id, folder)
+                    )
                 conn.commit()
             cursor.execute("SELECT agent_enabled, lockdown_active, monitored_folder FROM users WHERE id = %s", (user_id,))
             row = cursor.fetchone()
@@ -2165,7 +2906,8 @@ def detector_ping():
         "active": agent_enabled,
         "enabled": agent_enabled,
         "lockdown_active": lockdown_active,
-        "monitored_folder": _agent_folders.get(user_id, "")
+        "monitored_folder": _agent_folders.get(user_id, ""),
+        "snapshot_items": len(snapshot["items"]) if snapshot is not None else len((_folder_snapshots.get(user_id) or {}).get("items", []))
     }), 200
 
 
@@ -2267,21 +3009,27 @@ _VALID_ACTION_OTP_TYPES = {"active_shield", "manual_lockdown", "soar_panel", "le
 @app.route('/api/otp/action/request', methods=['POST'])
 @token_required
 def request_action_otp():
+    user_id = g.user['user_id']
+    if not rate_limiter.allow("action_otp_req", str(user_id), limit=8, window_seconds=300):
+        return jsonify({"error": "Too many OTP requests. Please wait a few minutes."}), 429
+
     data = request.json or {}
     action_type = (data.get("action_type") or "").strip().lower()
     if action_type not in _VALID_ACTION_OTP_TYPES:
         return jsonify({"error": "Unsupported OTP action type"}), 400
 
-    user_id = g.user['user_id']
-    email = g.user['email']
     otp = ''.join(secrets.choice("0123456789") for _ in range(6))
 
     conn = pool.get_connection()
     try:
+        email = _resolve_user_email(conn, user_id, g.user)
+        if not email:
+            return jsonify({"error": "User email not configured"}), 400
         store_auth_challenge(conn, email, f"action_{action_type}", otp, action_type, expiry_minutes=5)
     finally:
         conn.close()
 
+    masked_mail = mask_email(email)
     label = action_type.replace("_", " ").title()
     html_body = f"""
     <div style="background:#0f172a;color:#f8fafc;font-family:sans-serif;padding:28px;border:2px solid #2563eb;border-radius:8px;max-width:520px;margin:0 auto;text-align:center;">
@@ -2301,39 +3049,39 @@ def request_action_otp():
         f"Your SelectShans verification OTP for {label} is: {otp}\nValid for 5 minutes.",
         html_body=html_body
     )
-    if not handled_ok:
+    if not handled_ok or (not delivered_remotely and not _allow_dev_otp_response() and os.getenv("APP_ENV", APP_ENV).lower() == "production"):
         return jsonify({"error": "Failed to send verification OTP email."}), 503
 
-    if not delivered_remotely and APP_ENV.lower() != "production":
-        return jsonify({
-            "pending": True,
-            "action_type": action_type,
-            "email": email,
-            "dev_otp": otp,
-            "notice": "Demo/Dev mode: Email offline. OTP auto-provided."
-        }), 200
-
-    return jsonify({
+    resp = {
         "pending": True,
         "action_type": action_type,
-        "email": email,
-        "message": f"OTP sent to {email} for {label}."
-    }), 200
+        "email": masked_mail,
+        "message": f"OTP sent to {masked_mail} for {label}."
+    }
+    if not delivered_remotely and _allow_dev_otp_response():
+        resp.update({
+            "dev_otp": otp,
+            "notice": "Explicit dev OTP fallback enabled."
+        })
+    return jsonify(resp), 200
 
 
 @app.route('/api/otp/action/verify', methods=['POST'])
 @token_required
 def verify_action_otp():
+    user_id = g.user['user_id']
+    if not rate_limiter.allow("action_otp_verify", str(user_id), limit=15, window_seconds=300):
+        return jsonify({"error": "Too many verification attempts"}), 429
+
     data = request.json or {}
     action_type = (data.get("action_type") or "").strip().lower()
     candidate_otp = str(data.get("otp") or "").strip()
     if action_type not in _VALID_ACTION_OTP_TYPES:
         return jsonify({"error": "Unsupported OTP action type"}), 400
 
-    user_id = g.user['user_id']
-    email = g.user['email']
     conn = pool.get_connection()
     try:
+        email = _resolve_user_email(conn, user_id, g.user)
         is_valid, err_msg, status_code = verify_auth_challenge(conn, email, f"action_{action_type}", candidate_otp, action_type)
         if not is_valid:
             return jsonify({"error": err_msg}), status_code
@@ -2350,8 +3098,10 @@ def verify_action_otp():
 
     action_token = jwt.encode(
         {
+            "token_type": "action_otp",
             "user_id": user_id,
             "action_type": action_type,
+            "jti": secrets.token_hex(8),
             "iat": datetime.now(timezone.utc),
             "exp": datetime.now(timezone.utc) + timedelta(minutes=30),
         },
@@ -2361,10 +3111,28 @@ def verify_action_otp():
     return jsonify({"verified": True, "action_type": action_type, "action_token": action_token}), 200
 
 
+@app.route('/api/learn/topics', methods=['GET'])
+@token_required
+def get_learn_topics():
+    user_id = g.user['user_id']
+    action_token = request.headers.get("X-Action-Token", "")
+    if not verify_scoped_action_token(action_token, "learn_hub", user_id, JWT_SECRET):
+        return jsonify({"error": "Email OTP verification (learn_hub) is required to access architecture details."}), 403
+    return jsonify({
+        "authorized": True,
+        "verified_at": datetime.now(timezone.utc).isoformat(),
+        "protection": "Enforced via server-side HMAC-SHA256 action_otp JWT"
+    }), 200
+
+
 @app.route('/api/shield/status', methods=['GET'])
 @token_required
 def get_shield_status():
     user_id = g.user['user_id']
+    action_token = request.headers.get("X-Action-Token", "")
+    if not verify_scoped_action_token(action_token, "active_shield", user_id, JWT_SECRET):
+        return jsonify({"error": "Email OTP verification (active_shield) is required."}), 403
+
     last_ping = _active_detectors.get(user_id)
     agent_online = bool(last_ping and (datetime.now(timezone.utc) - last_ping).total_seconds() < 15)
 
@@ -2377,7 +3145,7 @@ def get_shield_status():
         agent_enabled = bool(u_row.get("agent_enabled", True))
         monitored_folder = u_row.get("monitored_folder") or _agent_folders.get(user_id, "")
 
-        cursor.execute("SELECT COUNT(*) as cnt FROM alerts WHERE resolved = FALSE")
+        cursor.execute("SELECT COUNT(*) as cnt FROM alerts WHERE resolved = FALSE AND (user_id = %s OR user_id IS NULL)", (user_id,))
         unresolved_alerts = (cursor.fetchone() or {}).get("cnt", 0)
 
         cursor.execute(
@@ -2440,16 +3208,19 @@ def get_shield_status():
 @app.route('/api/shield/lockdown', methods=['POST'])
 @token_required
 def toggle_manual_lockdown():
+    user_id = g.user['user_id']
+    if not rate_limiter.allow("shield_lockdown", str(user_id), limit=6, window_seconds=300):
+        return jsonify({"error": "Too many lockdown attempts"}), 429
+
     data = request.json or {}
     activate = bool(data.get("activate", True))
     candidate_otp = str(data.get("otp") or "").strip()
     if not candidate_otp:
         return jsonify({"error": "OTP verification is required for Manual System Lockdown."}), 400
 
-    user_id = g.user['user_id']
-    email = g.user['email']
     conn = pool.get_connection()
     try:
+        email = _resolve_user_email(conn, user_id, g.user)
         is_valid, err_msg, status_code = verify_auth_challenge(conn, email, "action_manual_lockdown", candidate_otp, "manual_lockdown")
         if not is_valid:
             return jsonify({"error": err_msg}), status_code
@@ -2457,13 +3228,13 @@ def toggle_manual_lockdown():
         cursor = conn.cursor()
         if activate:
             _active_detectors.pop(user_id, None)
-            cursor.execute("UPDATE users SET lockdown_active = TRUE, agent_enabled = FALSE WHERE id = %s", (user_id,))
+            cursor.execute("UPDATE users SET lockdown_active = TRUE, agent_enabled = FALSE, detector_token_version = COALESCE(detector_token_version, 1) + 1 WHERE id = %s", (user_id,))
             cursor.execute(
                 """
-                INSERT INTO alerts (severity, process_name, pid, trigger_reason, action_taken, resolved)
-                VALUES ('CRITICAL', 'SOC Active Shield', 0, %s, 'Manual System Lockdown Activated — Endpoint Isolated', FALSE)
+                INSERT INTO alerts (user_id, severity, process_name, pid, trigger_reason, action_taken, resolved)
+                VALUES (%s, 'CRITICAL', 'SOC Active Shield', 0, %s, 'Manual System Lockdown Activated — Endpoint Isolated', FALSE)
                 """,
-                (f"Manual System Lockdown triggered by {g.user['username']}",)
+                (user_id, f"Manual System Lockdown triggered by {g.user['username']}",)
             )
             cursor.execute(
                 "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
@@ -2480,7 +3251,7 @@ def toggle_manual_lockdown():
     except Exception as e:
         try: conn.rollback()
         except Exception: pass
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Lockdown transition failed"}), 500
     finally:
         conn.close()
 
@@ -2495,14 +3266,17 @@ def toggle_manual_lockdown():
 @app.route('/api/encryption-lab/generate-key', methods=['POST'])
 @token_required
 def encryption_lab_generate_key():
+    user_id = g.user['user_id']
+    if not rate_limiter.allow("enc_lab_key", str(user_id), limit=10, window_seconds=300):
+        return jsonify({"error": "Rate limit exceeded for key generation"}), 429
+
     data = request.json or {}
     file_count = int(data.get("file_count") or 0)
-    user_id = g.user['user_id']
-    email = g.user['email']
     decryption_key = f"SHANS-{secrets.token_hex(4).upper()}-{secrets.token_hex(4).upper()}"
 
     conn = pool.get_connection()
     try:
+        email = _resolve_user_email(conn, user_id, g.user)
         store_auth_challenge(conn, email, "encryption_lab", decryption_key, "enc_lab", expiry_minutes=60)
         cursor = conn.cursor()
         cursor.execute(
@@ -2514,10 +3288,11 @@ def encryption_lab_generate_key():
     except Exception as e:
         try: conn.rollback()
         except Exception: pass
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Key generation failed"}), 500
     finally:
         conn.close()
 
+    masked_mail = mask_email(email)
     html_body = f"""
     <div style="background:#0f172a;color:#f8fafc;font-family:sans-serif;padding:28px;border:2px solid #2563eb;border-radius:8px;max-width:540px;margin:0 auto;text-align:center;">
       <h2 style="color:#38bdf8;margin-top:0;">SelectShans Encryption Lab — Decryption Key</h2>
@@ -2538,11 +3313,11 @@ def encryption_lab_generate_key():
 
     resp = {
         "status": "key_generated",
-        "email": email,
+        "email": masked_mail,
         "emailed": bool(delivered_remotely),
-        "message": f"Decryption key sent to your personal email ({email})." if delivered_remotely else "Email offline in dev mode; key provided below.",
+        "message": f"Decryption key sent to your registered email ({masked_mail})." if delivered_remotely else "Key generated.",
     }
-    if not delivered_remotely and APP_ENV.lower() != "production":
+    if not delivered_remotely and _allow_dev_otp_response():
         resp["dev_key"] = decryption_key
     return jsonify(resp), 200
 
@@ -2553,12 +3328,12 @@ def encryption_lab_verify_key():
     data = request.json or {}
     candidate_key = str(data.get("key") or "").strip()
     user_id = g.user['user_id']
-    email = g.user['email']
     if not candidate_key:
         return jsonify({"error": "Decryption key is required"}), 400
 
     conn = pool.get_connection()
     try:
+        email = _resolve_user_email(conn, user_id, g.user)
         is_valid, err_msg, status_code = verify_auth_challenge(conn, email, "encryption_lab", candidate_key, "enc_lab")
         if not is_valid:
             return jsonify({"error": err_msg or "Invalid decryption key"}), status_code
@@ -2573,7 +3348,7 @@ def encryption_lab_verify_key():
     except Exception as e:
         try: conn.rollback()
         except Exception: pass
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Key verification failed"}), 500
     finally:
         conn.close()
 
@@ -2590,18 +3365,30 @@ def upload_log():
     if not info or not file:
         return jsonify({"error": "Invalid request"}), 400
 
-    temp_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "monitor.log")
-    file.save(temp_path)
-    
-    sent = send_email_safe(
-        info["email"],
-        "📁 SelectShans Log File Report",
-        "Attached is your detector log file.",
-        temp_path
-    )
-    
-    if os.path.exists(temp_path):
-        os.remove(temp_path)
+    if request.content_length and request.content_length > 5 * 1024 * 1024:
+        return jsonify({"error": "Log file exceeds 5 MB limit"}), 413
+
+    import tempfile
+    temp_path = None
+    try:
+        fd, temp_path = tempfile.mkstemp(prefix=f"detlog_{info['user_id']}_", suffix=".log")
+        os.close(fd)
+        raw_bytes = file.read(5 * 1024 * 1024 + 1)
+        if len(raw_bytes) > 5 * 1024 * 1024:
+            return jsonify({"error": "Log file exceeds 5 MB limit"}), 413
+        with open(temp_path, "wb") as tf:
+            tf.write(raw_bytes)
+
+        sent = send_email_safe(
+            info["email"],
+            "📁 SelectShans Log File Report",
+            "Attached is your detector log file.",
+            temp_path
+        )
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try: os.remove(temp_path)
+            except Exception: pass
 
     if sent:
         return jsonify({"status": "Log file sent"}), 200
@@ -2615,13 +3402,11 @@ from static_analyzer import analyze_file_data, calculate_entropy_fast, MAX_ANALY
 from werkzeug.utils import secure_filename
 
 @app.route('/api/analyze-file', methods=['POST'])
+@token_required
 def analyze_file():
-    # Attempt token verification if provided
-    auth_header = request.headers.get('Authorization', '')
-    if auth_header and ' ' in auth_header:
-        token = auth_header.split(' ')[1]
-        if token and token not in ('null', 'undefined', ''):
-            g.user = verify_token(token)
+    user_id = g.user.get('user_id')
+    if not rate_limiter.allow("analyze_file", str(user_id), limit=40, window_seconds=300):
+        return jsonify({"error": "Rate limit exceeded for sandbox analysis."}), 429
 
     # Check for file parameter in multipart form
     if 'file' not in request.files and 'files' not in request.files:
@@ -2688,10 +3473,11 @@ def analyze_file():
                     cursor = conn.cursor()
                     indicators_str = "; ".join(result.get("indicators", []))
                     cursor.execute("""
-                        INSERT INTO alerts (severity, process_name, pid, trigger_reason, action_taken, resolved)
-                        VALUES (%s, %s, %s, %s, %s, FALSE)
+                        INSERT INTO alerts (user_id, severity, process_name, pid, trigger_reason, action_taken, resolved)
+                        VALUES (%s, %s, %s, %s, %s, %s, FALSE)
                         RETURNING id
                     """, (
+                        user_id,
                         result.get("severity", "HIGH"),
                         f"Threat Sandbox: {safe_filename}",
                         0,
@@ -2733,6 +3519,310 @@ def analyze_file():
 # PDF REPORT GENERATION
 # =====================================================
 
+_PROCESS_ELABORATION_CATALOG = {
+    "explorer.exe": "Windows Shell & File Manager responsible for desktop navigation, folder browsing, and user-initiated file copies/renames. Monitored for sudden headless bulk rename spikes that could indicate process injection.",
+    "svchost.exe": "Windows Service Host process hosting background OS services (networking, Defender updates, scheduled tasks). Continuously verified against whitelist baselines to ensure legitimate service behavior without mass user-file encryption.",
+    "chrome.exe": "Google Chrome browser handling web downloads and cache writes. Normal browser downloads into Downloads are permitted while cross-folder encryption writes or canary file access remain strictly blocked.",
+    "winword.exe": "Microsoft Word document editor creating temporary lock (~$) and .docx archives cleanly. Monitored to differentiate legitimate document saves from unauthorized mass file overwrites.",
+    "excel.exe": "Microsoft Excel spreadsheet processor generating .xlsx zipped XML archives. Excluded from false-positive compression entropy alerts while guarded against rapid multi-folder file tampering.",
+    "notepad.exe": "Lightweight Windows text editor producing low-entropy plain text writes. Used as a clean baseline executable; any abnormal burst of high-entropy writes triggers anomaly inspection.",
+    "code.exe": "Visual Studio Code IDE managing source trees and build artifacts. Expected to modify project text files frequently without renaming files to ransomware extensions or altering decoy files.",
+    "powershell.exe": "Windows PowerShell automation shell used both by administrators and SelectShans FolderGuard agent. Closely correlated via Sysmon and FolderGuard for script-driven mass file modifications or canary access.",
+    "cmd.exe": "Windows Command Prompt shell. Audited strictly for scripted rename loops (ren/del bursts) or shadow-copy deletion commands inside protected folders.",
+    "python.exe": "Python runtime environment used for analytics, automation scripts, and backend tooling. High-frequency I/O or high-entropy writes in user folders are scored immediately for ransomware behavior.",
+    "folderguard-agent": "Primary SelectShans endpoint agent running FileSystemWatcher + ConcurrentQueue on your chosen host folder. Continuously monitors creations, modifications, renames, deletions, canary integrity, and Shannon entropy while streaming folder snapshots every 5 seconds.",
+    "systemd": "Linux core init & service supervisor managing container/system daemons. Whitelisted core process monitored to confirm service uptime.",
+    "sshd": "Secure Shell daemon managing authenticated remote administrative sessions. Whitelisted infrastructure process outside user folder write paths.",
+}
+
+
+def _describe_process_elaboration(proc_name, raw_desc="", is_suspicious=False):
+    key = (proc_name or "").strip().lower()
+    base = _PROCESS_ELABORATION_CATALOG.get(key)
+    if base:
+        if raw_desc and raw_desc.lower() not in base.lower():
+            return f"{base} Registered profile: {raw_desc}."
+        return base
+    clean_desc = (raw_desc or "").strip()
+    if is_suspicious:
+        return (
+            f"Unverified or anomalous process '{proc_name}' triggered security telemetry"
+            + (f" ({clean_desc}). " if clean_desc else ". ")
+            + "FolderGuard flagged its rapid I/O, canary access, or high-entropy encryption signature for immediate operator review and potential containment."
+        )
+    if clean_desc:
+        return (
+            f"Whitelisted executable ({clean_desc}). Permitted to perform normal read/write operations inside monitored directories, "
+            f"while remaining continuously audited by FolderGuard against canary tampering, ransomware extensions, and Shannon entropy spikes (>= 7.20)."
+        )
+    return (
+        f"Registered endpoint process '{proc_name}'. Monitored continuously by FolderGuard behavioral guards for anomalous bulk rename bursts, "
+        f"entropy surges, or unauthorized decoy modifications."
+    )
+
+
+def _build_pdf_visualizations(
+    temp_dir,
+    user_id,
+    safety_score,
+    files,
+    dirs,
+    activities,
+    alerts,
+    rows,
+    whitelist_count,
+):
+    chart_paths = []
+    suffix = secrets.token_hex(4)
+
+    # Combine telemetry event frequencies from both detector_activities & detector_logs
+    event_counts = {}
+    sev_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
+    for act in activities:
+        etype = str(act.get("event_type") or "telemetry_event").replace("_", " ").title()
+        event_counts[etype] = event_counts.get(etype, 0) + 1
+        sev = str(act.get("severity") or "MEDIUM").upper()
+        if sev in sev_counts:
+            sev_counts[sev] += 1
+        else:
+            sev_counts["MEDIUM"] += 1
+    if not activities and rows:
+        for r in rows:
+            if isinstance(r, dict):
+                etype = str(r.get("event_type") or "Event").replace("_", " ").title()
+                event_counts[etype] = event_counts.get(etype, 0) + int(r.get("count") or 0)
+    for a in alerts:
+        sev = str(a.get("severity") or "MEDIUM").upper()
+        if not activities and sev in sev_counts:
+            sev_counts[sev] += 1
+
+    # --- CHART 1: Safety Score Gauge + Severity Posture Breakdown ---
+    try:
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.6, 2.9), dpi=160)
+        fig.patch.set_facecolor("#ffffff")
+
+        score_val = max(0, min(100, int(safety_score)))
+        score_color = "#007CC3" if score_val >= 85 else "#f59e0b" if score_val >= 60 else "#e11d48"
+        ax1.pie(
+            [score_val, max(0, 100 - score_val)],
+            startangle=90,
+            colors=[score_color, "#e2e8f0"],
+            wedgeprops={"width": 0.34, "edgecolor": "white", "linewidth": 2},
+            counterclock=False,
+        )
+        ax1.text(0, 0.06, f"{score_val}%", ha="center", va="center", fontsize=18, fontweight="bold", color=score_color)
+        tier_lbl = "SAFE" if score_val >= 85 else "GUARDED" if score_val >= 60 else "AT RISK" if score_val >= 35 else "CRITICAL"
+        ax1.text(0, -0.24, tier_lbl, ha="center", va="center", fontsize=8.5, fontweight="bold", color="#475569")
+        ax1.set_title("Folder Safety & Integrity Score", fontsize=10, fontweight="bold", color="#0f172a", pad=6)
+
+        sev_labels = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+        sev_vals = [sev_counts[k] for k in sev_labels]
+        sev_colors = ["#e11d48", "#f97316", "#f59e0b", "#007CC3"]
+        bars = ax2.barh(sev_labels[::-1], sev_vals[::-1], color=sev_colors[::-1], height=0.55)
+        ax2.set_title("Detected Anomaly Severity Profile", fontsize=10, fontweight="bold", color="#0f172a", pad=6)
+        ax2.set_xlabel("Event / Alert Count", fontsize=8, color="#475569")
+        ax2.tick_params(axis="both", labelsize=8)
+        ax2.grid(axis="x", linestyle="--", alpha=0.4)
+        ax2.set_xlim(0, max(max(sev_vals) + 1, 4))
+        for b in bars:
+            w = b.get_width()
+            ax2.text(w + 0.1, b.get_y() + b.get_height() / 2, str(int(w)), va="center", fontsize=8, fontweight="bold", color="#1e293b")
+        ax2.spines["top"].set_visible(False)
+        ax2.spines["right"].set_visible(False)
+
+        plt.tight_layout(pad=1.2)
+        p1 = os.path.join(temp_dir, f"chart_posture_{user_id}_{suffix}.png")
+        fig.savefig(p1)
+        plt.close(fig)
+        chart_paths.append(("posture", p1))
+    except Exception as e:
+        print("PDF posture chart error:", e)
+        plt.close("all")
+
+    # --- CHART 2: Monitored Folder File-Level Shannon Entropy Map ---
+    try:
+        fig, ax = plt.subplots(figsize=(7.6, 3.0), dpi=160)
+        fig.patch.set_facecolor("#ffffff")
+        if files:
+            top_files = sorted(
+                files,
+                key=lambda f: float(f.get("entropy") or 0.0),
+                reverse=True,
+            )[:12]
+            names = [
+                (str(f.get("path") or "file").split("/")[-1])[:22]
+                for f in top_files
+            ]
+            ents = [float(f.get("entropy") or 0.0) for f in top_files]
+            bar_colors = []
+            for f, ent in zip(top_files, ents):
+                ext = str(f.get("ext") or "").lower()
+                if f.get("is_canary"):
+                    bar_colors.append("#0f766e")
+                elif ext in RANSOM_EXTENSIONS_SET or (ent >= 7.2 and ext not in COMPRESSED_EXTENSIONS_SET):
+                    bar_colors.append("#e11d48")
+                elif ent >= 6.0:
+                    bar_colors.append("#f59e0b")
+                else:
+                    bar_colors.append("#007CC3")
+            x_pos = range(len(names))
+            bars = ax.bar(x_pos, ents, color=bar_colors, width=0.58)
+            ax.axhline(7.2, color="#e11d48", linestyle="--", linewidth=1.2, label="Encryption Threshold (7.20)")
+            ax.axhline(6.0, color="#f59e0b", linestyle=":", linewidth=1.0, label="Elevated Watch (6.00)")
+            ax.set_xticks(list(x_pos))
+            ax.set_xticklabels(names, rotation=24, ha="right", fontsize=7.5)
+            ax.set_ylim(0, 8.6)
+            ax.set_ylabel("Shannon Entropy (0 - 8)", fontsize=8.5, color="#475569")
+            ax.set_title("Monitored Folder File Entropy Distribution (Live Snapshot)", fontsize=10, fontweight="bold", color="#0f172a", pad=8)
+            ax.grid(axis="y", linestyle="--", alpha=0.4)
+            ax.legend(loc="upper right", fontsize=7.5, frameon=True)
+            for b, ent in zip(bars, ents):
+                ax.text(b.get_x() + b.get_width() / 2, ent + 0.14, f"{ent:.2f}", ha="center", va="bottom", fontsize=7, fontweight="bold", color="#1e293b")
+        else:
+            ax.bar(["Awaiting Snapshot"], [0.0], color=["#94a3b8"], width=0.35)
+            ax.axhline(7.2, color="#e11d48", linestyle="--", linewidth=1.2, label="Encryption Threshold (7.20)")
+            ax.set_ylim(0, 8.6)
+            ax.set_ylabel("Shannon Entropy (0 - 8)", fontsize=8.5, color="#475569")
+            ax.set_title("Monitored Folder File Entropy Distribution (Start Agent to Index Files)", fontsize=10, fontweight="bold", color="#0f172a", pad=8)
+            ax.text(0, 3.6, "No folder files indexed yet.\nRun the FolderGuard endpoint agent on your target folder\nto populate live per-file Shannon entropy bars.", ha="center", va="center", fontsize=8.5, color="#475569", bbox=dict(boxstyle="round,pad=0.5", facecolor="#f8fafc", edgecolor="#cbd5e1"))
+            ax.legend(loc="upper right", fontsize=7.5)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+
+        plt.tight_layout(pad=1.1)
+        p2 = os.path.join(temp_dir, f"chart_entropy_{user_id}_{suffix}.png")
+        fig.savefig(p2)
+        plt.close(fig)
+        chart_paths.append(("entropy", p2))
+    except Exception as e:
+        print("PDF entropy chart error:", e)
+        plt.close("all")
+
+    # --- CHART 3: Event Category Distribution + Activity Timeline ---
+    try:
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.6, 2.9), dpi=160)
+        fig.patch.set_facecolor("#ffffff")
+
+        if event_counts:
+            sorted_ev = sorted(event_counts.items(), key=lambda kv: kv[1], reverse=True)[:6]
+            ev_labels = [kv[0][:18] for kv in sorted_ev]
+            ev_vals = [kv[1] for kv in sorted_ev]
+            palette = ["#007CC3", "#e11d48", "#f59e0b", "#0f766e", "#6366f1", "#475569"]
+            bars = ax1.bar(ev_labels, ev_vals, color=palette[:len(ev_labels)], width=0.55)
+            ax1.set_ylim(0, max(ev_vals) + 1)
+            for b in bars:
+                h = b.get_height()
+                ax1.text(b.get_x() + b.get_width() / 2, h + 0.08, str(int(h)), ha="center", va="bottom", fontsize=7.5, fontweight="bold")
+        else:
+            ev_labels = ["Clean Baseline"]
+            ev_vals = [0]
+            ax1.bar(ev_labels, ev_vals, color=["#007CC3"], width=0.4)
+            ax1.set_ylim(0, 3)
+        ax1.set_title("Telemetry Anomaly Categories", fontsize=10, fontweight="bold", color="#0f172a", pad=6)
+        ax1.set_ylabel("Occurrences", fontsize=8, color="#475569")
+        ax1.tick_params(axis="x", rotation=18, labelsize=7.5)
+        ax1.tick_params(axis="y", labelsize=8)
+        ax1.grid(axis="y", linestyle="--", alpha=0.4)
+        ax1.spines["top"].set_visible(False)
+        ax1.spines["right"].set_visible(False)
+
+        # Activity Risk Score Progression across recent events
+        if activities:
+            chrono = list(reversed(activities[:20]))
+            idx_list = list(range(1, len(chrono) + 1))
+            scores = [int(a.get("score") or 50) for a in chrono]
+            ax2.plot(idx_list, scores, marker="o", markersize=4, linewidth=1.8, color="#e11d48", label="Risk Score")
+            ax2.fill_between(idx_list, scores, color="#fda4af", alpha=0.3)
+            ax2.set_ylim(0, 108)
+            ax2.set_xlabel("Recent Event Sequence (Oldest -> Latest)", fontsize=7.5, color="#475569")
+        else:
+            ax2.plot([1, 2, 3, 4], [0, 0, 0, 0], marker="o", markersize=4, linewidth=1.8, color="#007CC3", label="Baseline Risk = 0")
+            ax2.set_ylim(0, 100)
+            ax2.set_xlabel("Monitoring Intervals", fontsize=7.5, color="#475569")
+            ax2.text(2.5, 45, "Zero Anomalies Observed\nClean Baseline", ha="center", va="center", fontsize=8, color="#0f766e")
+        ax2.set_title("Folder Threat Intensity Sequence", fontsize=10, fontweight="bold", color="#0f172a", pad=6)
+        ax2.set_ylabel("Threat Score (0-100)", fontsize=8, color="#475569")
+        ax2.tick_params(axis="both", labelsize=7.5)
+        ax2.grid(True, linestyle="--", alpha=0.4)
+        ax2.spines["top"].set_visible(False)
+        ax2.spines["right"].set_visible(False)
+
+        plt.tight_layout(pad=1.2)
+        p3 = os.path.join(temp_dir, f"chart_timeline_{user_id}_{suffix}.png")
+        fig.savefig(p3)
+        plt.close(fig)
+        chart_paths.append(("timeline", p3))
+    except Exception as e:
+        print("PDF timeline chart error:", e)
+        plt.close("all")
+
+    # --- CHART 4: Folder Content Composition & Process Coverage ---
+    try:
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.6, 2.8), dpi=160)
+        fig.patch.set_facecolor("#ffffff")
+
+        normal_cnt = 0
+        canary_cnt = 0
+        suspicious_cnt = 0
+        for f in files:
+            ext = str(f.get("ext") or "").lower()
+            ent = float(f.get("entropy") or 0.0)
+            if f.get("is_canary"):
+                canary_cnt += 1
+            elif ext in RANSOM_EXTENSIONS_SET or (ent >= 7.2 and ext not in COMPRESSED_EXTENSIONS_SET):
+                suspicious_cnt += 1
+            else:
+                normal_cnt += 1
+        dir_cnt = len(dirs)
+        comp_items = [
+            ("Normal Files", normal_cnt, "#007CC3"),
+            ("Subfolders", dir_cnt, "#64748b"),
+            ("Canary Decoys", canary_cnt, "#0f766e"),
+            ("Flagged/Encrypted", suspicious_cnt, "#e11d48"),
+        ]
+        non_zero = [c for c in comp_items if c[1] > 0]
+        if non_zero:
+            ax1.pie(
+                [c[1] for c in non_zero],
+                labels=[f"{c[0]} ({c[1]})" for c in non_zero],
+                colors=[c[2] for c in non_zero],
+                autopct="%1.0f%%",
+                pctdistance=0.75,
+                textprops={"fontsize": 7.5},
+                wedgeprops={"edgecolor": "white", "linewidth": 1.5},
+            )
+        else:
+            ax1.pie([1], labels=["No Snapshot Yet"], colors=["#cbd5e1"], textprops={"fontsize": 8})
+        ax1.set_title("Monitored Folder Content Composition", fontsize=10, fontweight="bold", color="#0f172a", pad=6)
+
+        flagged_procs = len({str(a.get("process_name")) for a in (alerts + activities) if a.get("process_name") and str(a.get("severity") or "").upper() in ("HIGH", "CRITICAL")})
+        proc_cats = ["Whitelisted\nProcesses", "Core Defense\nEngines", "Flagged\nProcesses"]
+        proc_vals = [int(whitelist_count or 0), 6, flagged_procs]
+        proc_cols = ["#007CC3", "#0f766e", "#e11d48"]
+        bars2 = ax2.bar(proc_cats, proc_vals, color=proc_cols, width=0.48)
+        ax2.set_title("Process Monitoring Coverage", fontsize=10, fontweight="bold", color="#0f172a", pad=6)
+        ax2.set_ylabel("Count", fontsize=8, color="#475569")
+        ax2.set_ylim(0, max(proc_vals + [4]) + 3)
+        ax2.tick_params(axis="both", labelsize=8)
+        ax2.grid(axis="y", linestyle="--", alpha=0.4)
+        for b in bars2:
+            h = b.get_height()
+            ax2.text(b.get_x() + b.get_width() / 2, h + 0.15, str(int(h)), ha="center", va="bottom", fontsize=8, fontweight="bold")
+        ax2.spines["top"].set_visible(False)
+        ax2.spines["right"].set_visible(False)
+
+        plt.tight_layout(pad=1.2)
+        p4 = os.path.join(temp_dir, f"chart_composition_{user_id}_{suffix}.png")
+        fig.savefig(p4)
+        plt.close(fig)
+        chart_paths.append(("composition", p4))
+    except Exception as e:
+        print("PDF composition chart error:", e)
+        plt.close("all")
+
+    return chart_paths
+
+
 def generate_pdf_report(user_id, user_email):
     conn = pool.get_connection()
     cursor = conn.cursor()
@@ -2752,233 +3842,484 @@ def generate_pdf_report(user_id, user_email):
         except Exception: pass
         print("Detector logs query error:", e)
 
-    # Clean, 100% Real-Time: Absolutely NO mock or demo values
-    # If no anomaly detector logs exist yet, rows remains empty and indicates a clean environment
     if not rows:
         rows = []
 
-    # 2. Fetch Recent Security Alerts
+    # 2. Fetch Recent Security Alerts (scoped to user unless admin/legacy null row)
     alerts = []
     try:
         cursor.execute("""
             SELECT id, severity, process_name, trigger_reason, action_taken, resolved, timestamp
             FROM alerts
+            WHERE user_id = %s OR user_id IS NULL
             ORDER BY timestamp DESC
             LIMIT 8
-        """)
+        """, (user_id,))
         alerts = cursor.fetchall()
     except Exception as e:
         try: conn.rollback()
         except Exception: pass
         print("Alerts query error:", e)
 
-    # 3. Fetch Whitelisted Process Count & Unresolved Alerts for Anomaly Metrics
+    # 3. Fetch Unresolved Alerts Count & Whitelisted Process Count
     unresolved_count = 0
     protected_files = 0
     try:
-        cursor.execute("SELECT COUNT(*) as count FROM alerts WHERE resolved = FALSE")
-        unresolved_count = cursor.fetchone()["count"]
+        cursor.execute("SELECT COUNT(*) as count FROM alerts WHERE resolved = FALSE AND (user_id = %s OR user_id IS NULL)", (user_id,))
+        row_u = cursor.fetchone()
+        if row_u:
+            unresolved_count = int(row_u.get("count", 0) or 0)
         cursor.execute("SELECT COUNT(*) as count FROM process_whitelist")
-        protected_files = cursor.fetchone()["count"]
+        row_p = cursor.fetchone()
+        if row_p:
+            protected_files = int(row_p.get("count", 0) or 0)
     except Exception as e:
         try: conn.rollback()
         except Exception: pass
         print("Metrics query error:", e)
 
+    # 4. Extended Queries: Folder Snapshot, Real-Time Detector Activities, & Full Process Whitelist
+    monitored_folder = _agent_folders.get(user_id, "")
+    snapshot = _folder_snapshots.get(user_id)
+    agent_enabled = True
+    lockdown_active = False
+    try:
+        cursor.execute(
+            "SELECT monitored_folder, folder_snapshot, agent_enabled, lockdown_active FROM users WHERE id = %s",
+            (user_id,),
+        )
+        u_row = cursor.fetchone()
+        if isinstance(u_row, dict):
+            if u_row.get("monitored_folder"):
+                monitored_folder = u_row["monitored_folder"]
+            if snapshot is None and u_row.get("folder_snapshot"):
+                raw_s = u_row["folder_snapshot"]
+                if isinstance(raw_s, str):
+                    try:
+                        raw_s = json.loads(raw_s)
+                    except Exception:
+                        raw_s = None
+                snapshot = _sanitize_folder_snapshot(raw_s)
+            if "agent_enabled" in u_row:
+                agent_enabled = bool(u_row.get("agent_enabled", True))
+            if "lockdown_active" in u_row:
+                lockdown_active = bool(u_row.get("lockdown_active", False))
+    except Exception:
+        try: conn.rollback()
+        except Exception: pass
+
+    activities = []
+    try:
+        cursor.execute("""
+            SELECT event_type, directory, target_file, severity, score, event_count, action_taken, process_name, details, created_at
+            FROM detector_activities
+            WHERE user_id = %s
+            ORDER BY created_at DESC LIMIT 80
+        """, (user_id,))
+        fetched_acts = cursor.fetchall()
+        if isinstance(fetched_acts, list):
+            activities = [a for a in fetched_acts if isinstance(a, dict)]
+    except Exception:
+        try: conn.rollback()
+        except Exception: pass
+
+    whitelist_rows = []
+    try:
+        cursor.execute("SELECT id, process_name, description FROM process_whitelist ORDER BY id ASC")
+        fetched_wl = cursor.fetchall()
+        if isinstance(fetched_wl, list):
+            whitelist_rows = [p for p in fetched_wl if isinstance(p, dict) and p.get("process_name")]
+    except Exception:
+        try: conn.rollback()
+        except Exception: pass
+
     try: cursor.close()
     except Exception: pass
     conn.close()
 
-    # 100% Real-time Anomaly Calculation (Zero Demo Values)
+    if (snapshot is None or not snapshot.get("items")) and monitored_folder and os.path.isdir(monitored_folder):
+        local_snap = _scan_local_folder_snapshot(monitored_folder)
+        if local_snap is not None:
+            snapshot = local_snap
+
+    snap_items = (snapshot or {}).get("items") or []
+    files = [i for i in snap_items if i.get("kind") != "dir"]
+    dirs = [i for i in snap_items if i.get("kind") == "dir"]
+
+    # 100% Real-Time Folder Health & Anomaly Scoring
+    high_entropy_files = [
+        f for f in files
+        if isinstance(f.get("entropy"), (int, float))
+        and float(f["entropy"]) >= 7.2
+        and (f.get("ext") or "") not in COMPRESSED_EXTENSIONS_SET
+    ]
+    ransom_ext_files = [f for f in files if (f.get("ext") or "") in RANSOM_EXTENSIONS_SET]
+    canary_files = [f for f in files if f.get("is_canary")]
+
+    penalty = 0
+    for act in activities[:50]:
+        sev = str(act.get("severity") or "MEDIUM").upper()
+        penalty += 18 if sev == "CRITICAL" else 10 if sev == "HIGH" else 5 if sev == "MEDIUM" else 2
+    penalty = min(penalty, 60)
+    penalty += min(len(high_entropy_files) * 12, 24)
+    penalty += min(len(ransom_ext_files) * 15, 30)
+    if lockdown_active:
+        penalty += 15
     if unresolved_count > 0:
-        anomaly_score = min(100, unresolved_count * 25)
+        penalty += min(unresolved_count * 4, 16)
+    safety_score = max(0, min(100, 100 - penalty))
+
+    if unresolved_count > 0 or activities or high_entropy_files or ransom_ext_files:
+        anomaly_score = max(min(100, unresolved_count * 25), 100 - safety_score)
         threat_level = "CRITICAL" if anomaly_score >= 70 else "HIGH" if anomaly_score >= 40 else "ELEVATED"
     else:
         anomaly_score = 0
         threat_level = "LOW (CLEAN)"
 
-    # Create Chart with matplotlib - strictly based on live events
-    if rows:
-        event_types = [str(r.get("event_type", "Event")) for r in rows if isinstance(r, dict)]
-        counts = [int(r.get("count", 0)) for r in rows if isinstance(r, dict)]
-    else:
-        event_types = ["Clean Baseline"]
-        counts = [0]
-
-    plt.figure(figsize=(6, 3.2), dpi=150)
-    colors_list = ['#007CC3', '#e11d48', '#f59e0b', '#10b981', '#6366f1']
-    bars = plt.bar(event_types, counts, color=colors_list[:len(event_types)])
-    plt.title("Live Telemetry & Anomaly Distribution", fontsize=11, fontweight='bold', pad=10)
-    plt.xlabel("Event Category", fontsize=9)
-    plt.ylabel("Frequency", fontsize=9)
-    plt.xticks(rotation=15, ha='right', fontsize=8)
-    plt.grid(axis='y', linestyle='--', alpha=0.5)
-    plt.tight_layout()
+    last_seen_dt = _active_detectors.get(user_id)
+    agent_online = bool(agent_enabled and not lockdown_active and last_seen_dt and (datetime.now(timezone.utc) - last_seen_dt).total_seconds() <= 30)
+    agent_status_label = "ACTIVE STREAM (ONLINE)" if agent_online else ("LOCKED / REVOKED" if (not agent_enabled or lockdown_active) else "STANDBY / OFFLINE")
 
     import tempfile
     temp_dir = tempfile.gettempdir()
     os.makedirs(temp_dir, exist_ok=True)
-    chart_path = os.path.join(temp_dir, f"chart_{user_id}_{secrets.token_hex(4)}.png")
-    plt.savefig(chart_path)
-    plt.close('all')
+    chart_entries = _build_pdf_visualizations(
+        temp_dir=temp_dir,
+        user_id=user_id,
+        safety_score=safety_score,
+        files=files,
+        dirs=dirs,
+        activities=activities,
+        alerts=alerts,
+        rows=rows,
+        whitelist_count=len(whitelist_rows) or protected_files,
+    )
 
     pdf_path = os.path.join(temp_dir, f"SelectShans_Security_Report_{user_id}.pdf")
-    doc = SimpleDocTemplate(
-        pdf_path,
-        pagesize=A4,
-        rightMargin=36,
-        leftMargin=36,
-        topMargin=36,
-        bottomMargin=36
-    )
-    elements = []
-    styles = getSampleStyleSheet()
+    try:
+        doc = SimpleDocTemplate(
+            pdf_path,
+            pagesize=A4,
+            rightMargin=32,
+            leftMargin=32,
+            topMargin=32,
+            bottomMargin=32
+        )
+        elements = []
+        styles = getSampleStyleSheet()
 
-    # Custom styles
-    title_style = ParagraphStyle(
-        'DocTitle',
-        parent=styles['Heading1'],
-        fontName='Helvetica-Bold',
-        fontSize=18,
-        leading=22,
-        textColor=colors.HexColor('#0f172a'),
-        alignment=0
-    )
-    subtitle_style = ParagraphStyle(
-        'DocSubTitle',
-        parent=styles['Normal'],
-        fontName='Helvetica',
-        fontSize=9,
-        leading=13,
-        textColor=colors.HexColor('#475569')
-    )
-    section_heading = ParagraphStyle(
-        'SectionHeading',
-        parent=styles['Heading2'],
-        fontName='Helvetica-Bold',
-        fontSize=12,
-        leading=15,
-        textColor=colors.HexColor('#007CC3'),
-        spaceBefore=12,
-        spaceAfter=6
-    )
+        title_style = ParagraphStyle(
+            'DocTitle',
+            parent=styles['Heading1'],
+            fontName='Helvetica-Bold',
+            fontSize=18,
+            leading=22,
+            textColor=colors.HexColor('#0f172a'),
+            alignment=0
+        )
+        subtitle_style = ParagraphStyle(
+            'DocSubTitle',
+            parent=styles['Normal'],
+            fontName='Helvetica',
+            fontSize=8.5,
+            leading=12,
+            textColor=colors.HexColor('#475569')
+        )
+        section_heading = ParagraphStyle(
+            'SectionHeading',
+            parent=styles['Heading2'],
+            fontName='Helvetica-Bold',
+            fontSize=12,
+            leading=15,
+            textColor=colors.HexColor('#007CC3'),
+            spaceBefore=12,
+            spaceAfter=6
+        )
+        cell_style = ParagraphStyle(
+            'CellText',
+            parent=styles['Normal'],
+            fontName='Helvetica',
+            fontSize=8,
+            leading=10.5,
+            textColor=colors.HexColor('#1e293b')
+        )
+        caption_style = ParagraphStyle(
+            'ChartCaption',
+            parent=styles['Normal'],
+            fontName='Helvetica-Oblique',
+            fontSize=8,
+            leading=11,
+            textColor=colors.HexColor('#475569'),
+            spaceAfter=8
+        )
 
-    # 1. Header Banner
-    elements.append(Paragraph("SelectShans - Security & Threat Intelligence Report", title_style))
-    elements.append(Spacer(1, 4))
-    elements.append(Paragraph(
-        f"<b>Target User:</b> {user_email} &nbsp;|&nbsp; <b>Report Date:</b> {datetime.now().strftime('%Y-%m-%d %H:%M:%S UTC')} &nbsp;|&nbsp; <b>Classification:</b> RESTRICTED / SOC AUDIT",
-        subtitle_style
-    ))
-    elements.append(Spacer(1, 8))
+        # 1. Header Banner (mask PII email in generated report)
+        elements.append(Paragraph("SelectShans - Folder Security & Process Intelligence Report", title_style))
+        elements.append(Spacer(1, 4))
+        elements.append(Paragraph(
+            f"<b>Operator Account:</b> {html.escape(mask_email(str(user_email)))} &nbsp;|&nbsp; "
+            f"<b>Monitored Folder:</b> {html.escape(str(monitored_folder or 'Not bound yet'))} &nbsp;|&nbsp; "
+            f"<b>Generated:</b> {datetime.now().strftime('%Y-%m-%d %H:%M:%S UTC')}",
+            subtitle_style
+        ))
+        elements.append(Spacer(1, 6))
 
-    # Decorative Line
-    line_table = Table([['']], colWidths=[520], rowHeights=[2])
-    line_table.setStyle(TableStyle([('BACKGROUND', (0,0), (-1,-1), colors.HexColor('#007CC3'))]))
-    elements.append(line_table)
-    elements.append(Spacer(1, 10))
-
-    # 2. Executive Summary Metrics Table
-    elements.append(Paragraph("1. Executive Threat Summary & KPIs", section_heading))
-    metrics_data = [
-        ["Metric Indicator", "Current Value", "Security Assessment"],
-        ["System Anomaly Score", f"{anomaly_score}%", f"Threat Status: {threat_level}"],
-        ["Whitelisted Processes Protected", f"{protected_files} Executables", "Active Monitoring Layer"],
-        ["Unresolved Critical Alerts", f"{unresolved_count} Incidents", "Action Required" if unresolved_count > 0 else "Normal"],
-        ["Host Detector Agent", "ACTIVE STREAM", "Encrypted Tunnel Operational"]
-    ]
-    t_metrics = Table(metrics_data, colWidths=[180, 150, 190])
-    t_metrics.setStyle(TableStyle([
-        ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#1e293b')),
-        ('TEXTCOLOR', (0,0), (-1,0), colors.white),
-        ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),
-        ('FONTSIZE', (0,0), (-1,-1), 9),
-        ('ALIGN', (0,0), (-1,-1), 'LEFT'),
-        ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#cbd5e1')),
-        ('BACKGROUND', (0,1), (-1,1), colors.HexColor('#f8fafc')),
-        ('BACKGROUND', (0,3), (-1,3), colors.HexColor('#fff1f2') if unresolved_count > 0 else colors.HexColor('#ffffff')),
-        ('PADDING', (0,0), (-1,-1), 5),
-    ]))
-    elements.append(t_metrics)
-    elements.append(Spacer(1, 10))
-
-    # 3. Telemetry Event Distribution Chart
-    elements.append(Paragraph("2. Threat Telemetry Analytics", section_heading))
-    elements.append(Image(chart_path, width=5.2*inch, height=2.6*inch))
-    elements.append(Spacer(1, 10))
-
-    # 4. Detailed Telemetry Breakdown Table (100% Real-time)
-    elements.append(Paragraph("3. FolderGuard Telemetry Event Log", section_heading))
-    if rows:
-        telemetry_table_data = [["Event Category", "Occurrences", "Last Detected Timestamp"]]
-        for r in rows:
-            last_seen = r.get("last_seen") if isinstance(r, dict) else None
-            ts_str = last_seen.strftime('%Y-%m-%d %H:%M:%S') if isinstance(last_seen, datetime) else str(last_seen or "Recent")
-            ev_type = str(r.get("event_type", "Event") if isinstance(r, dict) else "Event")
-            cnt_val = str(r.get("count", 1) if isinstance(r, dict) else 1)
-            telemetry_table_data.append([ev_type, cnt_val, ts_str])
-    else:
-        telemetry_table_data = [
-            ["Telemetry Channel", "Observed Events", "Integrity Status"],
-            ["Real-Time Sensor Feed", "0 Anomalies", "CLEAN - No active encryption signatures detected"]
-        ]
-
-    t_telemetry = Table(telemetry_table_data, colWidths=[180, 120, 220])
-    t_telemetry.setStyle(TableStyle([
-        ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#007CC3')),
-        ('TEXTCOLOR', (0,0), (-1,0), colors.white),
-        ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),
-        ('FONTSIZE', (0,0), (-1,-1), 9),
-        ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#cbd5e1')),
-        ('PADDING', (0,0), (-1,-1), 5),
-    ]))
-    elements.append(t_telemetry)
-    elements.append(Spacer(1, 10))
-
-    # 5. Security Alerts Log
-    if alerts:
-        elements.append(Paragraph("4. Incident Response & Security Alerts Log", section_heading))
-        alert_table_data = [["ID", "Severity", "Process Name", "Trigger Reason", "Status"]]
-        for a in alerts:
-            status_txt = "RESOLVED" if a.get("resolved") else "UNRESOLVED"
-            alert_table_data.append([
-                str(a.get("id", "")),
-                str(a.get("severity", "")),
-                str(a.get("process_name", "")),
-                Paragraph(str(a.get("trigger_reason", "")), styles["Normal"]),
-                status_txt
-            ])
-
-        t_alerts = Table(alert_table_data, colWidths=[30, 65, 125, 220, 80])
-        t_alerts.setStyle(TableStyle([
-            ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#0f172a')),
-            ('TEXTCOLOR', (0,0), (-1,0), colors.white),
-            ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),
-            ('FONTSIZE', (0,0), (-1,-1), 8),
-            ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#94a3b8')),
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('PADDING', (0,0), (-1,-1), 4),
-        ]))
-        elements.append(t_alerts)
+        line_table = Table([['']], colWidths=[530], rowHeights=[2.5])
+        line_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#007CC3'))]))
+        elements.append(line_table)
         elements.append(Spacer(1, 10))
 
-    # 6. Security Recommendations
-    elements.append(Paragraph("5. Recommended Security Posture Actions", section_heading))
-    recs = [
-        "1. Ensure FolderGuard host detector agent is continuously running in background service mode.",
-        "2. Review whitelisted executables in Settings to prevent malicious process spoofing.",
-        "3. Maintain updated offline backups of critical documents and database snapshots.",
-        "4. Enforce Multi-Factor Authentication (MFA) for all administrative login sessions."
-    ]
-    for rec in recs:
-        elements.append(Paragraph(f"• {rec}", styles['Normal']))
-        elements.append(Spacer(1, 2))
+        # 2. Executive Summary Metrics Table
+        elements.append(Paragraph("1. Executive Folder Threat Summary & KPIs", section_heading))
+        canary_summary = f"ARMED ({len(canary_files)} decoy file)" if canary_files else ("INDEXING" if not files else "MISSING / TAMPERED")
+        metrics_data = [
+            ["Metric Indicator", "Current Value", "Real-Time Folder Assessment"],
+            ["Monitored Folder Safety Score", f"{safety_score}/100", f"Threat Status: {threat_level} (Anomaly Score: {anomaly_score}%)"],
+            ["Target Directory Indexed", f"{len(files)} Files / {len(dirs)} Dirs", html.escape(str(monitored_folder or "Awaiting folder selection via FolderGuard"))],
+            ["Canary Decoy Protection", canary_summary, f"High-Entropy Files: {len(high_entropy_files)} | Ransomware Ext: {len(ransom_ext_files)}"],
+            ["Whitelisted Processes Protected", f"{len(whitelist_rows) or protected_files} Executables", "All processes audited & elaborated in Section 4"],
+            ["Unresolved Critical Alerts", f"{unresolved_count} Incidents", "Immediate Review Required" if unresolved_count > 0 else "Clean Baseline"],
+            ["Host FolderGuard Agent", agent_status_label, "Lockdown: ACTIVE" if lockdown_active else "Continuous Telemetry Operational"]
+        ]
+        t_metrics = Table(metrics_data, colWidths=[165, 130, 235])
+        t_metrics.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#0f172a')),
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTSIZE', (0, 0), (-1, -1), 8.5),
+            ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cbd5e1')),
+            ('BACKGROUND', (0, 1), (-1, 1), colors.HexColor('#f8fafc')),
+            ('BACKGROUND', (0, 5), (-1, 5), colors.HexColor('#fff1f2') if unresolved_count > 0 else colors.HexColor('#ffffff')),
+            ('PADDING', (0, 0), (-1, -1), 5),
+        ]))
+        elements.append(t_metrics)
+        elements.append(Spacer(1, 10))
 
-    doc.build(elements)
+        # 3. Multiple Visual Analytics Explaining User's Folder State
+        elements.append(Paragraph("2. Multi-Layer Visual Analytics — What Is Happening in Your Folder", section_heading))
+        caption_map = {
+            "posture": "Figure 2.1: Left — Overall Folder Safety Score (0-100%) based on file entropy, canary integrity, and active alerts. Right — Distribution of detected anomalies across severity tiers.",
+            "entropy": "Figure 2.2: Per-file Shannon entropy (scale 0-8) across files inside your monitored folder. Files crossing the red dashed 7.20 threshold indicate encryption or randomized ransomware payloads.",
+            "timeline": "Figure 2.3: Left — Frequency of observed telemetry anomaly categories (canary tamper, extension rename, entropy surge, mass write/delete). Right — Threat risk score progression over recent events.",
+            "composition": "Figure 2.4: Left — File composition inside your monitored folder (normal documents, subfolders, canary decoys, flagged files). Right — Total process defense coverage across whitelisted executables, core engines, and flagged processes.",
+        }
+        for key, cpath in chart_entries:
+            if os.path.exists(cpath):
+                elements.append(Image(cpath, width=7.25 * inch, height=2.65 * inch))
+                elements.append(Paragraph(caption_map.get(key, ""), caption_style))
 
-    if os.path.exists(chart_path):
-        try: os.remove(chart_path)
-        except Exception: pass
+        # 4. Monitored Folder File-by-File Inspection Table
+        elements.append(Paragraph("3. Monitored Folder Contents & Telemetry Event Log", section_heading))
+        if files:
+            folder_table = [["Relative Path in Folder", "Type", "Size", "Entropy", "Integrity Status"]]
+            sorted_files = sorted(files, key=lambda f: float(f.get("entropy") or 0.0), reverse=True)[:35]
+            for f in sorted_files:
+                ent = f.get("entropy")
+                ent_val = float(ent) if isinstance(ent, (int, float)) else 0.0
+                ext = str(f.get("ext") or "(none)").lower()
+                if f.get("is_canary"):
+                    f_status = "CANARY DECOY ARMED"
+                elif ext in RANSOM_EXTENSIONS_SET:
+                    f_status = "CRITICAL (RANSOM EXT)"
+                elif ent_val >= 7.2 and ext not in COMPRESSED_EXTENSIONS_SET:
+                    f_status = "CRITICAL (HIGH ENTROPY)"
+                elif ent_val >= 6.0:
+                    f_status = "ELEVATED WATCH"
+                else:
+                    f_status = "CLEAN"
+                folder_table.append([
+                    Paragraph(html.escape(str(f.get("path") or "")), cell_style),
+                    ext,
+                    _format_bytes(f.get("size")),
+                    f"{ent_val:.2f}/8.00",
+                    Paragraph(f"<b>{f_status}</b>", cell_style),
+                ])
+            t_files = Table(folder_table, colWidths=[215, 55, 65, 65, 130])
+            t_files.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#007CC3')),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, -1), 8),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cbd5e1')),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('PADDING', (0, 0), (-1, -1), 4),
+            ]))
+            elements.append(t_files)
+            elements.append(Spacer(1, 8))
+
+        if activities:
+            act_table = [["Timestamp", "Anomaly Type", "Target File", "Severity", "Details"]]
+            for act in activities[:15]:
+                ts_val = act.get("created_at")
+                ts_str = ts_val.strftime('%Y-%m-%d %H:%M') if isinstance(ts_val, datetime) else str(ts_val or "Recent")[:19]
+                act_table.append([
+                    ts_str,
+                    html.escape(str(act.get("event_type") or "")),
+                    Paragraph(html.escape(mask_emails_in_text(str(act.get("target_file") or "-"))), cell_style),
+                    str(act.get("severity") or "MEDIUM"),
+                    Paragraph(html.escape(mask_emails_in_text(str(act.get("details") or "Logged by FolderGuard"))), cell_style),
+                ])
+            t_acts = Table(act_table, colWidths=[85, 110, 100, 60, 175])
+            t_acts.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1e293b')),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, -1), 7.8),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cbd5e1')),
+                ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                ('PADDING', (0, 0), (-1, -1), 4),
+            ]))
+            elements.append(t_acts)
+            elements.append(Spacer(1, 8))
+        else:
+            if rows:
+                telemetry_table_data = [["Event Category", "Occurrences", "Last Detected Timestamp"]]
+                for r in rows:
+                    last_seen = r.get("last_seen") if isinstance(r, dict) else None
+                    ts_str = last_seen.strftime('%Y-%m-%d %H:%M:%S') if isinstance(last_seen, datetime) else str(last_seen or "Recent")
+                    ev_type = str(r.get("event_type", "Event") if isinstance(r, dict) else "Event")
+                    cnt_val = str(r.get("count", 1) if isinstance(r, dict) else 1)
+                    telemetry_table_data.append([ev_type, cnt_val, ts_str])
+            else:
+                telemetry_table_data = [
+                    ["Telemetry Channel", "Observed Events", "Integrity Status"],
+                    ["Real-Time Sensor Feed", "0 Anomalies", "CLEAN - No active encryption signatures detected"]
+                ]
+            t_telemetry = Table(telemetry_table_data, colWidths=[180, 120, 230])
+            t_telemetry.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#007CC3')),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, -1), 8.5),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cbd5e1')),
+                ('PADDING', (0, 0), (-1, -1), 5),
+            ]))
+            elements.append(t_telemetry)
+            elements.append(Spacer(1, 10))
+
+        # 5. Complete Process-by-Process Elaboration (Core Defense + Every Whitelisted/Observed Process)
+        elements.append(Paragraph("4. Complete Process Breakdown & Detailed Elaboration", section_heading))
+        elements.append(Paragraph(
+            "Every protection pipeline and endpoint executable tracked by SelectShans is explained below so you have full visibility into how each process operates and interacts with your monitored folder:",
+            subtitle_style,
+        ))
+        elements.append(Spacer(1, 6))
+
+        process_rows_table = [["Process Name", "Category / Status", "Detailed Behavioral Role & User Elaboration"]]
+        core_engines = [
+            ("FolderGuard-Agent", f"CORE ENGINE ({'ONLINE' if agent_online else 'STANDBY'})",
+             "Runs locally on your machine using FileSystemWatcher + ConcurrentQueue. Watches every create, write, rename, and delete inside your chosen folder without blocking applications, and syncs live structure/entropy snapshots to this SOC dashboard."),
+            ("Canary-Trap Service", f"DECOY GUARD ({canary_summary})",
+             "Places a hidden tripwire file (.selectshans_canary_decoy.xlsx) inside your monitored folder. Because ransomware iterates blindly across all files, any touch, rename, or edit on this canary immediately triggers a CRITICAL alert."),
+            ("Shannon-Entropy Analyzer", "BEHAVIORAL ENGINE (ACTIVE)",
+             "Calculates byte-level randomness (Shannon entropy 0.00-8.00) on created or modified files. Plain text and standard documents measure 3.0-5.5, whereas encrypted payloads cross 7.20/8.00 and are immediately flagged."),
+            ("Burst & Extension Guard", "HEURISTIC ENGINE (ACTIVE)",
+             "Tracks sliding 5-second windows for rapid bulk renames (>=3), rapid modifications (>=5), rapid deletions (>=4), and 14 known ransomware extensions (.locked, .crypto, .enc, .wnry, .ryuk, etc.)."),
+            ("Active-Shield Honeypot", "CONTAINMENT LAYER (ACTIVE)",
+             "Deploys OS-level protective barriers and process monitoring checks; supports OTP-authenticated manual system lockdown to revoke agent authorization and quarantine suspicious execution."),
+            ("Sysmon Correlator", "KERNEL TELEMETRY (ACTIVE)",
+             "Correlates Windows Sysmon Process Creation (Event ID 1), File Create (ID 11), and Rename/Stream activity with endpoint folder events to identify which process initiated a suspicious burst."),
+        ]
+        for pname, pcat, pdesc in core_engines:
+            process_rows_table.append([
+                Paragraph(f"<b>{html.escape(pname)}</b>", cell_style),
+                Paragraph(html.escape(pcat), cell_style),
+                Paragraph(html.escape(pdesc), cell_style),
+            ])
+
+        seen_proc_names = {p[0].lower() for p in core_engines}
+        for wp in whitelist_rows:
+            pname = str(wp.get("process_name") or "").strip()
+            if not pname or pname.lower() in seen_proc_names:
+                continue
+            seen_proc_names.add(pname.lower())
+            raw_desc = str(wp.get("description") or "").strip()
+            elab = _describe_process_elaboration(pname, raw_desc, is_suspicious=False)
+            process_rows_table.append([
+                Paragraph(f"<b>{html.escape(pname)}</b>", cell_style),
+                Paragraph("WHITELISTED (TRUSTED)", cell_style),
+                Paragraph(html.escape(elab), cell_style),
+            ])
+
+        for item in (alerts + activities):
+            pname = str(item.get("process_name") or "").strip()
+            if not pname or pname.lower() in seen_proc_names:
+                continue
+            seen_proc_names.add(pname.lower())
+            sev = str(item.get("severity") or "HIGH").upper()
+            reason = str(item.get("trigger_reason") or item.get("details") or "").strip()
+            elab = _describe_process_elaboration(pname, reason, is_suspicious=True)
+            process_rows_table.append([
+                Paragraph(f"<b>{html.escape(pname)}</b>", cell_style),
+                Paragraph(f"<b>FLAGGED ({html.escape(sev)})</b>", cell_style),
+                Paragraph(html.escape(elab), cell_style),
+            ])
+
+        t_procs = Table(process_rows_table, colWidths=[115, 115, 300], repeatRows=1)
+        t_procs.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#0f172a')),
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTSIZE', (0, 0), (-1, -1), 8),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cbd5e1')),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f8fafc')]),
+            ('PADDING', (0, 0), (-1, -1), 5),
+        ]))
+        elements.append(t_procs)
+        elements.append(Spacer(1, 10))
+
+        # 6. Security Alerts Log
+        if alerts:
+            elements.append(Paragraph("5. Incident Response & Security Alerts Log", section_heading))
+            alert_table_data = [["ID", "Severity", "Process Name", "Trigger Reason", "Status"]]
+            for a in alerts:
+                status_txt = "RESOLVED" if a.get("resolved") else "UNRESOLVED"
+                alert_table_data.append([
+                    str(a.get("id", "")),
+                    str(a.get("severity", "")),
+                    html.escape(str(a.get("process_name", ""))),
+                    Paragraph(html.escape(mask_emails_in_text(str(a.get("trigger_reason", "")))), cell_style),
+                    status_txt
+                ])
+
+            t_alerts = Table(alert_table_data, colWidths=[30, 65, 120, 235, 80], repeatRows=1)
+            t_alerts.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#e11d48')),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, -1), 8),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cbd5e1')),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('PADDING', (0, 0), (-1, -1), 4),
+            ]))
+            elements.append(t_alerts)
+            elements.append(Spacer(1, 10))
+
+        # 7. Actionable Security Recommendations
+        elements.append(Paragraph("6. Recommended Security Posture Actions", section_heading))
+        recs = []
+        if high_entropy_files or ransom_ext_files:
+            recs.append(f"URGENT: Inspect {len(high_entropy_files)} high-entropy and {len(ransom_ext_files)} ransomware-extension files detected inside '{monitored_folder or 'your folder'}' and restore from clean backups.")
+        if not agent_online:
+            recs.append("Start the FolderGuard endpoint agent on your host machine so continuous file monitoring and folder snapshots remain live.")
+        recs.extend([
+            "Keep your whitelist tightly scoped in Settings so unknown executables triggering mass writes are immediately escalated.",
+            "Maintain offline/immutable backups of critical folders and verify decryption keys stored via your registered email.",
+            "Enforce 6-month password rotation and Multi-Factor OTP authentication for all admin, Active Shield, and Shiki-kan actions."
+        ])
+        for rec in recs:
+            elements.append(Paragraph(f"• {html.escape(rec)}", styles['Normal']))
+            elements.append(Spacer(1, 3))
+
+        doc.build(elements)
+    finally:
+        for _, cpath in chart_entries:
+            if os.path.exists(cpath):
+                try: os.remove(cpath)
+                except Exception: pass
 
     return pdf_path
 
@@ -3011,7 +4352,7 @@ def get_security_report_pdf():
         u_email = user["email"]
     else:
         u_id = user_id
-        u_email = g.user.get("email", "kakarlapavanshanmukh@gmail.com")
+        u_email = g.user.get("email", "operator@selectshans.local")
 
     try:
         pdf_path = generate_pdf_report(u_id, u_email)
@@ -3047,8 +4388,11 @@ def get_realtime_stats():
     conn = pool.get_connection()
     cursor = conn.cursor(dictionary=True)
     try:
-        # Calculate real anomaly score based on unresolved critical alerts (Zero Demo Values)
-        cursor.execute("SELECT COUNT(*) as count FROM alerts WHERE resolved = FALSE")
+        # Calculate real anomaly score scoped to user (or global for admins)
+        if g.user.get("role") == "admin":
+            cursor.execute("SELECT COUNT(*) as count FROM alerts WHERE resolved = FALSE")
+        else:
+            cursor.execute("SELECT COUNT(*) as count FROM alerts WHERE resolved = FALSE AND (user_id = %s OR user_id IS NULL)", (user_id,))
         unresolved_alerts = cursor.fetchone()["count"]
         anomaly_score = min(100, unresolved_alerts * 25) if unresolved_alerts > 0 else 0
         
@@ -3268,11 +4612,18 @@ def disabled_token_refresh():
 @token_required
 def get_alerts():
     user_id = g.user['user_id']
-    
+    is_admin = g.user.get('role') == 'admin'
+    action_token = request.headers.get("X-Action-Token", "")
+    if not verify_scoped_action_token(action_token, "soar_panel", user_id, JWT_SECRET):
+        return jsonify({"error": "Email OTP verification (soar_panel) is required to view SOAR alerts."}), 403
+
     conn = pool.get_connection()
     cursor = conn.cursor()
     try:
-        cursor.execute("SELECT * FROM alerts ORDER BY timestamp DESC LIMIT 100")
+        if is_admin:
+            cursor.execute("SELECT * FROM alerts ORDER BY timestamp DESC LIMIT 100")
+        else:
+            cursor.execute("SELECT * FROM alerts WHERE user_id = %s ORDER BY timestamp DESC LIMIT 100", (user_id,))
         alerts = cursor.fetchall()
         for a in alerts:
             if a.get("timestamp"):
@@ -3292,11 +4643,25 @@ def get_alerts():
 @token_required
 def resolve_alert(alert_id):
     user_id = g.user['user_id']
-    
+    is_admin = g.user.get('role') == 'admin'
+    action_token = request.headers.get("X-Action-Token", "")
+    if not verify_scoped_action_token(action_token, "soar_panel", user_id, JWT_SECRET):
+        return jsonify({"error": "Email OTP verification (soar_panel) is required to resolve alerts."}), 403
+
     conn = pool.get_connection()
     cursor = conn.cursor()
     try:
-        cursor.execute("UPDATE alerts SET resolved = TRUE WHERE id = %s", (alert_id,))
+        if is_admin:
+            cursor.execute("UPDATE alerts SET resolved = TRUE WHERE id = %s", (alert_id,))
+        else:
+            cursor.execute("UPDATE alerts SET resolved = TRUE WHERE id = %s AND user_id = %s", (alert_id, user_id))
+        if cursor.rowcount == 0:
+            conn.rollback()
+            return jsonify({"error": "Alert not found or unauthorized"}), 404
+        cursor.execute(
+            "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+            (user_id, "ALERT_RESOLVED", f"Alert #{alert_id} marked resolved via SOAR panel", request.remote_addr)
+        )
         conn.commit()
         return jsonify({"status": "success", "message": f"Alert {alert_id} resolved"}), 200
     except Exception as e:
@@ -3337,5 +4702,5 @@ def run_daily_summary():
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 5000))
-    debug_mode = APP_ENV.lower() != "production"
+    debug_mode = (os.getenv("APP_ENV", APP_ENV).lower() != "production") and (os.getenv("ALLOW_DEBUG", "").lower() == "true")
     app.run(host="0.0.0.0", port=port, debug=debug_mode)

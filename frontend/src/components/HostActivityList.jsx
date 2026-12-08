@@ -6,11 +6,11 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
   const [loading, setLoading] = useState(true);
   const [detectorActive, setDetectorActive] = useState(false);
 
-  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+  const getToken = () => sessionStorage.getItem('jwtToken');
 
   const fetchActivities = async () => {
     try {
-      const storedUserId = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId || '';
+      const storedUserId = sessionStorage.getItem('userId') || userId || '';
       const token = getToken();
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
       const response = await fetch(`${apiBase}/api/detector/activities?user_id=${storedUserId}`, { headers });
@@ -27,7 +27,7 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
 
   const checkStatus = async () => {
     try {
-      const storedUserId = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId || '';
+      const storedUserId = sessionStorage.getItem('userId') || userId || '';
       const token = getToken();
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
       const res = await fetch(`${apiBase}/api/detector/status?user_id=${storedUserId}`, { headers });

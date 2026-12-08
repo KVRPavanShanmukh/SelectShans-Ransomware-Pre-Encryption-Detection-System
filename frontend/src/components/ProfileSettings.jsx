@@ -13,13 +13,14 @@ const ProfileSettings = ({ userId, apiBase = '', onBack }) => {
     notification_email: '',
     new_password: '',
   });
+  const [currentPassword, setCurrentPassword] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [messageType, setMessageType] = useState('success');
   const messageTimeoutRef = useRef(null);
 
-  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+  const getToken = () => sessionStorage.getItem('jwtToken');
 
   useEffect(() => {
     fetchProfile();
@@ -95,6 +96,7 @@ const ProfileSettings = ({ userId, apiBase = '', onBack }) => {
           dob: profile.dob,
           notification_email: profile.notification_email,
           new_password: profile.new_password,
+          current_password: currentPassword,
         }),
       });
 
@@ -102,6 +104,7 @@ const ProfileSettings = ({ userId, apiBase = '', onBack }) => {
         setMessage('Profile saved successfully!');
         setMessageType('success');
         setProfile((prev) => ({ ...prev, new_password: '' }));
+        setCurrentPassword('');
         await fetchProfile();
       } else {
         const err = await response.json().catch(() => ({}));
@@ -239,6 +242,16 @@ const ProfileSettings = ({ userId, apiBase = '', onBack }) => {
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 500 }}>(Optional; 8+ chars, 1 upper, 1 special)</span>
               </label>
               <input type="password" name="new_password" value={profile.new_password || ''} onChange={handleChange} placeholder="Leave blank to keep current password" style={inputStyle} />
+              {profile.new_password && (
+                <input
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Enter current password to confirm password update"
+                  required
+                  style={{ ...inputStyle, marginTop: 8 }}
+                />
+              )}
             </div>
 
             <button

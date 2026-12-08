@@ -30,25 +30,37 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy backend files
 COPY backend/ ./
 
+# Run as dedicated non-root user
+RUN addgroup --system --gid 10001 appgroup && \
+    adduser --system --uid 10001 --ingroup appgroup --no-create-home appuser && \
+    chown -R appuser:appgroup /app
+USER appuser
+
 EXPOSE 5000
 
 ENV PYTHONUNBUFFERED=1
 ENV FLASK_APP=app.py
+ENV MPLCONFIGDIR=/tmp/matplotlib
 
 # Single worker + multi-thread preserves in-memory detector heartbeat map
 CMD ["gunicorn", "-b", "0.0.0.0:5000", "--workers", "1", "--threads", "4", "--timeout", "120", "app:app"]
 
 # =====================================================
-# Stage 3: Frontend Nginx Web Server
+# Stage 3: Frontend Nginx Web Server (Non-Root)
 # =====================================================
 FROM nginx:alpine AS frontend
 
 # Copy built frontend assets from Stage 1
 COPY --from=frontend-builder /app/dist /usr/share/nginx/html
 
-# Custom nginx configuration (maps default.conf)
+# Custom hardened nginx configuration & non-root directories
 COPY docker/frontend/nginx.conf /etc/nginx/conf.d/default.conf
+RUN sed -i -E 's|(/var)?/run/nginx\.pid|/tmp/nginx.pid|g' /etc/nginx/nginx.conf && \
+    sed -i '/^user\s/d' /etc/nginx/nginx.conf && \
+    chown -R nginx:nginx /var/cache/nginx /var/log/nginx /etc/nginx/conf.d /usr/share/nginx/html
 
-EXPOSE 80
+USER nginx
+
+EXPOSE 8080
 
 CMD ["nginx", "-g", "daemon off;"]

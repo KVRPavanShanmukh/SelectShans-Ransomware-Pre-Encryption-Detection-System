@@ -5,7 +5,7 @@ import { Terminal as TerminalIcon, X } from 'lucide-react';
 const BetaTerminal = ({ jwtToken, betaToken, onClose }) => {
   const [history, setHistory] = useState([
     { type: 'system', text: 'SelectShans Shiki-kan Terminal — Authenticated Core Session' },
-    { type: 'system', text: 'Type "help" to view available commands (help, status, architecture, processes).' },
+    { type: 'system', text: 'Commands: architecture (monitored folder tree) | status (system health, entropies, safety score) | processes (limited) | help' },
   ]);
   const [input, setInput] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -17,11 +17,10 @@ const BetaTerminal = ({ jwtToken, betaToken, onClose }) => {
     }
   }, [history]);
 
-  const handleCommand = async (e) => {
-    e.preventDefault();
-    if (!input.trim()) return;
+  const executeCommand = async (rawCmd) => {
+    const cmd = rawCmd.trim();
+    if (!cmd || isProcessing) return;
 
-    const cmd = input.trim();
     setInput('');
     setHistory((prev) => [...prev, { type: 'user', text: `shikikan@selectshans:~$ ${cmd}` }]);
     setIsProcessing(true);
@@ -48,6 +47,11 @@ const BetaTerminal = ({ jwtToken, betaToken, onClose }) => {
     }
 
     setIsProcessing(false);
+  };
+
+  const handleCommand = async (e) => {
+    e.preventDefault();
+    await executeCommand(input);
   };
 
   return (

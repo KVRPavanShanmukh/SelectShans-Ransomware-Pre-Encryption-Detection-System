@@ -4,24 +4,31 @@ import OtpGate from './OtpGate';
 
 const SOAR = ({ userId, apiBase = '' }) => {
   const [soarVerified, setSoarVerified] = useState(false);
+  const [actionToken, setActionToken] = useState('');
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(false);
   const [activeIncident, setActiveIncident] = useState(null);
   const [message, setMessage] = useState('');
 
-  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+  const getToken = () => sessionStorage.getItem('jwtToken');
 
   const fetchAlerts = async () => {
+    if (!actionToken) return;
     setLoading(true);
     try {
       const token = getToken();
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const headers = {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        'X-Action-Token': actionToken,
+      };
       const res = await fetch(`${apiBase}/api/alerts`, { headers });
       if (res.ok) {
         const data = await res.json();
         setAlerts(data);
         const critical = data.find((a) => a.severity === 'CRITICAL' && !a.resolved);
         setActiveIncident(critical || null);
+      } else if (res.status === 403) {
+        setSoarVerified(false);
       }
     } catch (err) {
       console.error('Failed to fetch alerts in SOAR:', err);
@@ -30,11 +37,11 @@ const SOAR = ({ userId, apiBase = '' }) => {
   };
 
   useEffect(() => {
-    if (!soarVerified) return;
+    if (!soarVerified || !actionToken) return;
     fetchAlerts();
     const interval = setInterval(fetchAlerts, 5000);
     return () => clearInterval(interval);
-  }, [soarVerified]);
+  }, [soarVerified, actionToken]);
 
   const handleResolve = async (alertId) => {
     try {
@@ -44,6 +51,7 @@ const SOAR = ({ userId, apiBase = '' }) => {
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(actionToken ? { 'X-Action-Token': actionToken } : {}),
         },
       });
       if (res.ok) {
@@ -69,7 +77,10 @@ const SOAR = ({ userId, apiBase = '' }) => {
           warningDetails="What happens in the SOAR Panel: Accessing or modifying items here lets you inspect live CRITICAL ransomware incidents, resolve or clear active security alerts in PostgreSQL, and review automated containment playbooks. Every action is recorded in the audit log."
           apiBase={apiBase}
           buttonLabel="Unlock SOAR Panel"
-          onVerified={() => setSoarVerified(true)}
+          onVerified={(_, actTok) => {
+            setActionToken(actTok || '');
+            setSoarVerified(true);
+          }}
         />
       </div>
     );

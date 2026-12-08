@@ -16,7 +16,7 @@ const Dashboard = ({ userId, apiBase = '' }) => {
   const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
   const [agentActionMsg, setAgentActionMsg] = useState('');
 
-  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+  const getToken = () => sessionStorage.getItem('jwtToken');
 
   const checkStatus = async () => {
     if (!userId) return;
@@ -52,7 +52,7 @@ const Dashboard = ({ userId, apiBase = '' }) => {
 
     const fetchRealtimeStats = async () => {
       try {
-        const storedUserId = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId;
+        const storedUserId = sessionStorage.getItem('userId') || userId;
         const token = getToken();
         const headers = token ? { Authorization: `Bearer ${token}` } : {};
         const res = await fetch(`${apiBase}/api/admin/realtime-stats?user_id=${storedUserId}`, { headers });
@@ -73,20 +73,26 @@ const Dashboard = ({ userId, apiBase = '' }) => {
     return () => clearInterval(interval);
   }, [detectorActive, userId]);
 
-  const detectorToken = sessionStorage.getItem('detector_token') || localStorage.getItem('detector_token') || '';
+  const detectorToken = sessionStorage.getItem('detector_token') || '';
   const defaultServerOrigin = apiBase
     ? apiBase
     : (window.location.origin.includes('5173') || window.location.origin.includes('5174') ? 'http://127.0.0.1:5000' : window.location.origin);
 
-  const [backendServerUrl, setBackendServerUrl] = useState(() => localStorage.getItem('custom_backend_url') || defaultServerOrigin);
+  const isSafeHttpUrl = (val) => /^https?:\/\/[a-zA-Z0-9.\-:]+(\/[a-zA-Z0-9/_\-.]*)?$/.test((val || '').trim());
+  const [backendServerUrl, setBackendServerUrl] = useState(() => {
+    const saved = sessionStorage.getItem('custom_backend_url');
+    return (saved && isSafeHttpUrl(saved)) ? saved : defaultServerOrigin;
+  });
 
   const handleServerUrlChange = (newVal) => {
     const trimmed = newVal.trim();
     setBackendServerUrl(trimmed);
-    localStorage.setItem('custom_backend_url', trimmed);
+    if (isSafeHttpUrl(trimmed)) {
+      sessionStorage.setItem('custom_backend_url', trimmed);
+    }
   };
 
-  const effectiveServer = (backendServerUrl || defaultServerOrigin).replace(/\/+$/, '');
+  const effectiveServer = (isSafeHttpUrl(backendServerUrl) ? backendServerUrl : defaultServerOrigin).replace(/\/+$/, '');
   const agentCommand = `irm "${effectiveServer}/api/agent.ps1?token=${encodeURIComponent(detectorToken)}&server=${encodeURIComponent(effectiveServer)}" | iex`;
 
   const copyAgentCommand = () => {
@@ -116,7 +122,7 @@ const Dashboard = ({ userId, apiBase = '' }) => {
   const generatePDF = async () => {
     try {
       setIsGeneratingPDF(true);
-      const storedUserId = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId || '';
+      const storedUserId = sessionStorage.getItem('userId') || userId || '';
       const token = getToken();
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
       const url = `${apiBase}/api/admin/security-report${storedUserId ? `?user_id=${storedUserId}` : ''}`;

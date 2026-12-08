@@ -47,12 +47,12 @@ const SysmonLogs = ({ userId, apiBase = API_URL }) => {
   const [demoEnabled, setDemoEnabled] = useState(true);
   const [demoLogs, setDemoLogs] = useState(() => Array.from({ length: 6 }, generateDemoLog));
 
-  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+  const getToken = () => sessionStorage.getItem('jwtToken');
 
   useEffect(() => {
     const pollActive = async () => {
       try {
-        const uid = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId || '';
+        const uid = sessionStorage.getItem('userId') || userId || '';
         const token = getToken();
         if (!token) return;
         const headers = { Authorization: `Bearer ${token}` };

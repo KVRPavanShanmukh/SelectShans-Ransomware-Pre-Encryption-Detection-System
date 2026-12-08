@@ -16,7 +16,7 @@ const EncryptionLab = ({ apiBase = API_URL }) => {
   const encRef = useRef(false);
   const consRef = useRef(null);
 
-  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+  const getToken = () => sessionStorage.getItem('jwtToken');
 
   const addLog = (msg, type = '') =>
     setConsoleLogs((prev) => [...prev, { ts: now(), msg, type }]);

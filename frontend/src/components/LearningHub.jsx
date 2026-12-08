@@ -24,6 +24,21 @@ const LearningHub = ({ apiBase = API_URL, onBack }) => {
   const [verified, setVerified] = useState(false);
   const [selectedTopicId, setSelectedTopicId] = useState(null);
 
+  const handleOtpVerified = async (_, actionToken) => {
+    try {
+      const jwt = sessionStorage.getItem('jwtToken');
+      const res = await fetch(`${apiBase}/api/learn/topics`, {
+        headers: {
+          ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
+          ...(actionToken ? { 'X-Action-Token': actionToken } : {}),
+        },
+      });
+      if (res.ok) {
+        setVerified(true);
+      }
+    } catch { /* remain gated if backend check fails */ }
+  };
+
   if (!verified) {
     return (
       <div className="dashboard-wrapper">
@@ -33,7 +48,7 @@ const LearningHub = ({ apiBase = API_URL, onBack }) => {
           description="Verify your identity via email OTP to protect SelectShans core architecture, technologies, and detection internals from unauthorized visitors."
           apiBase={apiBase}
           buttonLabel="Verify & Open Learn"
-          onVerified={() => setVerified(true)}
+          onVerified={handleOtpVerified}
           onCancel={onBack}
         />
       </div>

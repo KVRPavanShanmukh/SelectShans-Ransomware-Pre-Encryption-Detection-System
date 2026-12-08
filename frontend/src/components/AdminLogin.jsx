@@ -118,10 +118,6 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
         sessionStorage.setItem("user_role", 'admin');
         sessionStorage.setItem("userId", String(data.user_id));
         sessionStorage.setItem("jwtToken", data.token);
-        localStorage.setItem("detector_token", data.detector_token || "");
-        localStorage.setItem("user_role", 'admin');
-        localStorage.setItem("userId", String(data.user_id));
-        localStorage.setItem("jwtToken", data.token);
 
         onAdminLogin(data.user_id, data.token, 'admin');
       } else {
@@ -309,10 +305,6 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
               sessionStorage.setItem("user_role", 'admin');
               sessionStorage.setItem("userId", String(data.user_id));
               sessionStorage.setItem("jwtToken", data.token);
-              localStorage.setItem("detector_token", data.detector_token || "");
-              localStorage.setItem("user_role", 'admin');
-              localStorage.setItem("userId", String(data.user_id));
-              localStorage.setItem("jwtToken", data.token);
               onAdminLogin(data.user_id, data.token, 'admin');
             }}
             onCancel={() => setStep(0)}

@@ -5,10 +5,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-selectshans123}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in docker/.env}
       POSTGRES_DB: ${DB_NAME:-selectshans}
     ports:
-      - "${DB_PORT_HOST:-5432}:5432"
+      - "127.0.0.1:${DB_PORT_HOST:-5432}:5432"
     volumes:
       - pg-data:/var/lib/postgresql/data
       - ../backend/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
@@ -26,22 +26,22 @@ services:
     container_name: sentinelstream-backend
     restart: unless-stopped
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     env_file:
       - path: ./.env
         required: false
     environment:
-      - APP_ENV=${APP_ENV:-development}
+      - APP_ENV=${APP_ENV:-production}
       - PORT=5000
-      - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-selectshans123}@db:5432/${DB_NAME:-selectshans}
+      - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD:?Set DB_PASSWORD in docker/.env}@db:5432/${DB_NAME:-selectshans}
       - DB_SSLMODE=disable
-      - DETECTOR_SECRET=${DETECTOR_SECRET:-selectshans_demo_detector_secret}
-      - JWT_SECRET=${JWT_SECRET:-selectshans_demo_jwt_secret_change_in_prod}
+      - DETECTOR_SECRET=${DETECTOR_SECRET:?Set DETECTOR_SECRET in docker/.env}
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in docker/.env}
       - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-3600s}
-      - DEFAULT_ADMIN_PASSWORD=${DEFAULT_ADMIN_PASSWORD:-password123}
+      - DEFAULT_ADMIN_PASSWORD=${DEFAULT_ADMIN_PASSWORD:-}
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:5173}
-      - BACKEND_API_URL=${BACKEND_API_URL:-http://localhost:5000}
-      - CRON_SECRET=${CRON_SECRET:-demo_cron_secret}
+      - BACKEND_API_URL=${BACKEND_API_URL:-http://127.0.0.1:5000}
+      - CRON_SECRET=${CRON_SECRET:-}
     depends_on:
       db:
         condition: service_healthy
@@ -59,7 +59,7 @@ services:
     container_name: sentinelstream-frontend
     restart: unless-stopped
     ports:
-      - "5173:80"
+      - "5173:8080"
     depends_on:
       backend:
         condition: service_healthy

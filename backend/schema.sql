@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS users (
     username VARCHAR(50) UNIQUE NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     email VARCHAR(100) NOT NULL,
-    dob VARCHAR(20) DEFAULT '300706',
+    dob VARCHAR(20),
     sec_q VARCHAR(255),
     sec_a_hash VARCHAR(255),
     role VARCHAR(20) DEFAULT 'user',
@@ -17,7 +17,10 @@ CREATE TABLE IF NOT EXISTS users (
     last_active TIMESTAMP,
     agent_enabled BOOLEAN DEFAULT TRUE,
     monitored_folder VARCHAR(500),
+    folder_snapshot JSONB,
     lockdown_active BOOLEAN DEFAULT FALSE,
+    token_version INT DEFAULT 1,
+    detector_token_version INT DEFAULT 1,
     password_changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -88,6 +91,7 @@ CREATE TABLE IF NOT EXISTS log_hashes (
 -- Ransomware Alerts
 CREATE TABLE IF NOT EXISTS alerts (
     id SERIAL PRIMARY KEY,
+    user_id INT REFERENCES users(id) ON DELETE CASCADE,
     severity VARCHAR(20) NOT NULL,
     process_name VARCHAR(100) NOT NULL,
     pid INT,

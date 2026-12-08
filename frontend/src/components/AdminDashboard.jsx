@@ -40,7 +40,7 @@ const AdminDashboard = ({ jwtToken, onSwitchToThreatConsole, onLogout }) => {
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [passwordStatus, setPasswordStatus] = useState(null);
 
-  const token = jwtToken || localStorage.getItem('jwtToken') || sessionStorage.getItem('jwtToken');
+  const token = jwtToken || sessionStorage.getItem('jwtToken');
 
   const fetchPasswordStatus = async () => {
     try {

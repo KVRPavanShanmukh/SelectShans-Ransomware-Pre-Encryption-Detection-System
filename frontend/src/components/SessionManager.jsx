@@ -29,14 +29,13 @@ const SessionManager = ({ jwtToken, onLogout }) => {
   const resolveExpiryEpoch = () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const maxAllowedEpoch = nowSec + MAX_SESSION_SECONDS;
-    const token = jwtToken || sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+    const token = jwtToken || sessionStorage.getItem('jwtToken');
     const tokenExp = parseJwtExp(token);
 
     if (tokenExp && tokenExp > nowSec) {
       return Math.min(tokenExp, maxAllowedEpoch);
     }
 
-    // Default to fresh 10-minute session from right now
     const freshExpiry = maxAllowedEpoch;
     try {
       sessionStorage.setItem('session_expires_at_epoch', freshExpiry.toString());
@@ -50,16 +49,18 @@ const SessionManager = ({ jwtToken, onLogout }) => {
   useEffect(() => {
     hasLoggedOutRef.current = false;
     const nextExpiry = resolveExpiryEpoch();
-    localStorage.setItem('session_expires_at_epoch', nextExpiry.toString());
+    try {
+      sessionStorage.setItem('session_expires_at_epoch', nextExpiry.toString());
+    } catch (e) {}
     setExpiryEpoch(nextExpiry);
   }, [jwtToken]);
 
-  // Strict 10-minute session lifecycle: automatically logs out after 10 minutes in the background
-  // No visual timer/clock is rendered in the user interface
   useEffect(() => {
     const triggerAutoLogout = () => {
       if (hasLoggedOutRef.current) return;
       hasLoggedOutRef.current = true;
+      sessionStorage.removeItem('session_expires_at_epoch');
+      sessionStorage.removeItem('jwtToken');
       localStorage.removeItem('session_expires_at_epoch');
       localStorage.removeItem('jwtToken');
       if (typeof onLogout === 'function') {

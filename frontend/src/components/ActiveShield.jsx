@@ -5,6 +5,7 @@ import OtpGate from './OtpGate';
 
 const ActiveShield = ({ apiBase = API_URL }) => {
   const [shieldVerified, setShieldVerified] = useState(false);
+  const [actionToken, setActionToken] = useState('');
   const [showLockdownOtp, setShowLockdownOtp] = useState(false);
   const [pendingLockdownState, setPendingLockdownState] = useState(true);
 
@@ -22,17 +23,22 @@ const ActiveShield = ({ apiBase = API_URL }) => {
   const [killEntropy, setKillEntropy] = useState(true);
   const [statusMsg, setStatusMsg] = useState('');
 
-  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+  const getToken = () => sessionStorage.getItem('jwtToken');
 
   const fetchShieldStatus = async () => {
     try {
       const token = getToken();
-      if (!token) return;
+      if (!token || !actionToken) return;
       const res = await fetch(`${apiBase}/api/shield/status`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Action-Token': actionToken,
+        },
       });
       if (res.ok) {
         setStatusData(await res.json());
+      } else if (res.status === 403) {
+        setShieldVerified(false);
       }
     } catch (err) {
       console.error('Error fetching shield status:', err);
@@ -40,11 +46,11 @@ const ActiveShield = ({ apiBase = API_URL }) => {
   };
 
   useEffect(() => {
-    if (!shieldVerified) return;
+    if (!shieldVerified || !actionToken) return;
     fetchShieldStatus();
     const interval = setInterval(fetchShieldStatus, 3000);
     return () => clearInterval(interval);
-  }, [shieldVerified]);
+  }, [shieldVerified, actionToken]);
 
   const executeLockdownWithOtp = async (otpCode) => {
     try {
@@ -80,7 +86,10 @@ const ActiveShield = ({ apiBase = API_URL }) => {
           description="Verify your identity via email OTP before accessing live honeypot telemetry and containment controls."
           apiBase={apiBase}
           buttonLabel="Unlock Active Shield"
-          onVerified={() => setShieldVerified(true)}
+          onVerified={(_, actTok) => {
+            setActionToken(actTok || '');
+            setShieldVerified(true);
+          }}
         />
       </div>
     );

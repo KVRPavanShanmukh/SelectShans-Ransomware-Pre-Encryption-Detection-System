@@ -33,12 +33,18 @@ COPY backend/ /app/backend/
 # Copy compiled frontend production assets from Stage 1
 COPY --from=frontend-builder /app/frontend/dist /usr/share/nginx/html
 
-# Configure Nginx to serve the React SPA and reverse proxy API calls to Flask
+# Configure Nginx to serve the React SPA, add security headers, and reverse proxy API calls to Flask
 RUN echo 'server {\n\
     listen 80;\n\
     listen 5173;\n\
     server_name _;\n\
+    server_tokens off;\n\
     client_max_body_size 15M;\n\
+\n\
+    add_header X-Frame-Options "DENY" always;\n\
+    add_header X-Content-Type-Options "nosniff" always;\n\
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;\n\
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;\n\
 \n\
     location / {\n\
         root /usr/share/nginx/html;\n\
@@ -58,13 +64,17 @@ RUN echo 'server {\n\
     }\n\
 }' > /etc/nginx/sites-available/default && \
     rm -f /etc/nginx/sites-enabled/default && \
-    ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
+    ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default && \
+    addgroup --system --gid 10001 appgroup && \
+    adduser --system --uid 10001 --ingroup appgroup --no-create-home appuser && \
+    chown -R appuser:appgroup /app
 
 # Configure Supervisor to manage both Backend and Nginx
 RUN echo '[supervisord]\n\
 nodaemon=true\n\
 \n\
 [program:backend]\n\
+user=appuser\n\
 directory=/app/backend\n\
 command=gunicorn -b 0.0.0.0:5000 --workers 1 --threads 4 --timeout 120 app:app\n\
 autostart=true\n\
