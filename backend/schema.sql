@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS users (
     shikikan_requested BOOLEAN DEFAULT FALSE,
     is_online BOOLEAN DEFAULT FALSE,
     last_active TIMESTAMP,
+    agent_enabled BOOLEAN DEFAULT TRUE,
+    monitored_folder VARCHAR(500),
+    lockdown_active BOOLEAN DEFAULT FALSE,
     password_changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

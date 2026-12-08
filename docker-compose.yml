@@ -37,7 +37,7 @@ services:
       - DB_SSLMODE=disable
       - DETECTOR_SECRET=${DETECTOR_SECRET:-selectshans_demo_detector_secret}
       - JWT_SECRET=${JWT_SECRET:-selectshans_demo_jwt_secret_change_in_prod}
-      - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-600s}
+      - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-3600s}
       - DEFAULT_ADMIN_PASSWORD=${DEFAULT_ADMIN_PASSWORD:-password123}
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:5173}
       - BACKEND_API_URL=${BACKEND_API_URL:-http://localhost:5000}

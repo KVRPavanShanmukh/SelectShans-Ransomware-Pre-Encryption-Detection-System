@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import './SessionManager.css';
 
-// Hard maximum session duration: 10 minutes (600 seconds)
-const MAX_SESSION_SECONDS = 600;
+// Maximum session duration: 60 minutes (3600 seconds)
+const MAX_SESSION_SECONDS = 3600;
 
 const parseJwtExp = (token) => {
   try {

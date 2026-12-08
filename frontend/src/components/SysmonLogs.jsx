@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Database, Search } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Database, Search, Radio } from 'lucide-react';
+import { API_URL } from '../config';
 
 const SYSMON_TEMPLATES = [
   { id: 11, type: 'FileRename', process: 'unknown.exe', target: 'C:/Users/Docs/finances.locked', alert: 'CRITICAL' },
@@ -10,53 +11,120 @@ const SYSMON_TEMPLATES = [
   { id: 1, type: 'ProcessCreate', process: 'notepad.exe', target: 'N/A', alert: 'medium' },
 ];
 
-const generateLog = () => {
+const generateDemoLog = () => {
   const template = SYSMON_TEMPLATES[Math.floor(Math.random() * SYSMON_TEMPLATES.length)];
   const now = new Date();
   return {
     ...template,
     time: `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}.${Math.floor(Math.random() * 999)}`,
-    idCounter: Math.random() // unique key
+    idCounter: Math.random(),
   };
 };
 
-const SysmonLogs = () => {
+const mapActivityToSysmon = (act) => {
+  const ev = (act.event_type || '').toLowerCase();
+  let sysmonId = 11;
+  if (ev.includes('delete')) sysmonId = 23;
+  else if (ev.includes('rename') || ev.includes('canary')) sysmonId = 2;
+  else if (ev.includes('entropy') || ev.includes('modif')) sysmonId = 11;
+
+  const ts = act.created_at ? new Date(act.created_at).toTimeString().slice(0, 8) : 'Live';
+  return {
+    idCounter: act.id || Math.random(),
+    time: ts,
+    id: sysmonId,
+    type: act.event_type || 'FileEvent',
+    process: act.process_name || 'FolderGuard-Agent',
+    target: `${act.directory || ''}${act.target_file ? `/${act.target_file}` : ''}`,
+    alert: (act.severity || 'MEDIUM').toUpperCase(),
+  };
+};
+
+const SysmonLogs = ({ userId, apiBase = API_URL }) => {
   const [filter, setFilter] = useState('');
-  const [logs, setLogs] = useState(() => Array.from({ length: 8 }, generateLog).sort((a, b) => b.time.localeCompare(a.time))); // Initial logs
+  const [agentActive, setAgentActive] = useState(false);
+  const [activeLogs, setActiveLogs] = useState([]);
+  const [demoEnabled, setDemoEnabled] = useState(true);
+  const [demoLogs, setDemoLogs] = useState(() => Array.from({ length: 6 }, generateDemoLog));
 
-  // Real-time generator
-  React.useEffect(() => {
-    const interval = setInterval(() => {
-      setLogs(prev => {
-        const newLogs = [generateLog(), ...prev];
-        if (newLogs.length > 50) newLogs.pop(); // Keep array size manageable
-        return newLogs;
-      });
-    }, 2800);
+  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+
+  useEffect(() => {
+    const pollActive = async () => {
+      try {
+        const uid = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId || '';
+        const token = getToken();
+        if (!token) return;
+        const headers = { Authorization: `Bearer ${token}` };
+
+        const statusRes = await fetch(`${apiBase}/api/detector/status?user_id=${uid}`, { headers });
+        if (statusRes.ok) {
+          const st = await statusRes.json();
+          setAgentActive(Boolean(st.active));
+        }
+
+        const actRes = await fetch(`${apiBase}/api/detector/activities?user_id=${uid}`, { headers });
+        if (actRes.ok) {
+          const rows = await actRes.json();
+          if (Array.isArray(rows)) {
+            setActiveLogs(rows.map(mapActivityToSysmon));
+          }
+        }
+      } catch { /* ignore polling error */ }
+    };
+
+    pollActive();
+    const interval = setInterval(pollActive, 3000);
     return () => clearInterval(interval);
-  }, []);
+  }, [userId, apiBase]);
 
-  const filtered = logs.filter(log =>
+  useEffect(() => {
+    if (!demoEnabled) return;
+    const interval = setInterval(() => {
+      setDemoLogs((prev) => [generateDemoLog(), ...prev].slice(0, 25));
+    }, 3000);
+    return () => clearInterval(interval);
+  }, [demoEnabled]);
+
+  const filterFn = (log) =>
     filter === '' ||
     String(log.id).includes(filter) ||
     log.process.toLowerCase().includes(filter.toLowerCase()) ||
-    log.type.toLowerCase().includes(filter.toLowerCase())
-  );
+    log.type.toLowerCase().includes(filter.toLowerCase()) ||
+    log.target.toLowerCase().includes(filter.toLowerCase());
+
+  const filteredActive = activeLogs.filter(filterFn);
+  const filteredDemo = demoLogs.filter(filterFn);
 
   return (
     <div className="dashboard-wrapper">
+      {/* PART 1: ACTIVE MODE (REAL-TIME AGENT CORRELATION) */}
       <div className="card log-card">
-        <div className="header-flex">
-          <h3 style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: '0.8rem', fontWeight: 700, letterSpacing: '2px', textTransform: 'uppercase' }}>
-            <Database size={18} color="#007CC3" />
-            Sysmon Correlation Engine
-            <span style={{fontSize: '0.65rem', color: '#f59e0b', background: '#f59e0b20', padding: '2px 6px', borderRadius: 4, marginLeft: 8}}>DEMO MODE</span>
+        <div className="header-flex" style={{ flexWrap: 'wrap', gap: 12 }}>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: '0.85rem', fontWeight: 700, letterSpacing: '1.5px', textTransform: 'uppercase' }}>
+            <Database size={18} color="var(--primary)" />
+            Sysmon Correlation Engine — Active Mode
+            <span style={{
+              fontSize: '0.68rem',
+              color: agentActive ? '#ffffff' : 'var(--danger)',
+              background: agentActive ? 'var(--primary)' : 'rgba(220, 38, 38, 0.1)',
+              border: agentActive ? '1px solid var(--primary)' : '1px solid var(--danger)',
+              padding: '2px 8px',
+              borderRadius: 4,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+            }}>
+              <Radio size={11} />
+              {agentActive ? 'ACTIVE MODE ENABLED (LOCAL AGENT)' : 'STANDBY (START LOCAL AGENT)'}
+            </span>
           </h3>
+
           <div className="search-bar">
-            <Search size={14} color="#94a3b8" />
+            <Search size={14} color="var(--text-secondary)" />
             <input
               type="text"
-              placeholder="Filter by Event ID, process, or type..."
+              placeholder="Filter Active & Demo logs..."
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
@@ -75,16 +143,22 @@ const SysmonLogs = () => {
             </tr>
           </thead>
           <tbody>
-            {filtered.length === 0 ? (
+            {!agentActive && filteredActive.length === 0 ? (
               <tr>
-                <td colSpan={6} style={{ textAlign: 'center', color: '#475569', padding: 40, fontSize: '0.8rem', letterSpacing: 1 }}>
-                  NO MATCHING LOG ENTRIES
+                <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 32, fontSize: '0.82rem' }}>
+                  Active Mode activates automatically once your local FolderGuard endpoint agent is connected.
+                </td>
+              </tr>
+            ) : filteredActive.length === 0 ? (
+              <tr>
+                <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 32, fontSize: '0.82rem' }}>
+                  Agent connected — awaiting file system anomalies in the monitored folder.
                 </td>
               </tr>
             ) : (
-              filtered.map((log) => (
+              filteredActive.map((log) => (
                 <tr key={log.idCounter} className={log.alert === 'CRITICAL' ? 'danger-row' : ''}>
-                  <td className="mono" style={{ color: '#475569' }}>{log.time}</td>
+                  <td className="mono">{log.time}</td>
                   <td style={{ fontWeight: 700 }}>{log.id}</td>
                   <td>{log.type}</td>
                   <td style={{ fontWeight: 600 }}>{log.process}</td>
@@ -99,17 +173,76 @@ const SysmonLogs = () => {
         </table>
       </div>
 
-      {/* Contextual Information Section */}
-      <div className="card" style={{ marginTop: 24, padding: '24px 32px' }}>
-        <h4 style={{ color: 'var(--primary)', fontSize: '0.9rem', marginBottom: 12, letterSpacing: 1, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Database size={16} /> ABOUT SYSMON CORRELATION
-        </h4>
-        <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', lineHeight: 1.6, marginBottom: 12 }}>
-          System Monitor (Sysmon) is a Windows system service that logs system activity to the Windows event log. SelectShans utilizes these logs to perform real-time behavioral analysis.
-        </p>
-        <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-          By tracking specific Event IDs — such as <strong>Event ID 11 (FileCreate)</strong> for rapid file modification, or <strong>Event ID 1 (ProcessCreate)</strong> to track abnormal spawn trees — the Machine Learning engine can formulate an Anomaly Score indicating the likelihood of pre-encryption ransomware deployment.
-        </p>
+      {/* PART 2: DEMO MODE (BOTTOM SIMULATION SECTION) */}
+      <div className="card log-card">
+        <div className="header-flex" style={{ flexWrap: 'wrap', gap: 12 }}>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: '0.85rem', fontWeight: 700, letterSpacing: '1.5px', textTransform: 'uppercase' }}>
+            <Database size={18} color="var(--primary)" />
+            Sysmon Correlation Engine — Demo Mode
+            <span style={{
+              fontSize: '0.68rem',
+              color: 'var(--primary-bright)',
+              background: 'rgba(37, 99, 235, 0.1)',
+              border: '1px solid var(--primary)',
+              padding: '2px 8px',
+              borderRadius: 4,
+            }}>
+              DEMO STREAM
+            </span>
+          </h3>
+
+          <button
+            type="button"
+            onClick={() => setDemoEnabled((v) => !v)}
+            style={{
+              background: demoEnabled ? 'var(--primary)' : 'var(--bg-dark)',
+              color: demoEnabled ? '#ffffff' : 'var(--text-primary)',
+              border: '1px solid var(--primary)',
+              padding: '5px 12px',
+              borderRadius: 4,
+              fontSize: '0.75rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            {demoEnabled ? 'Pause Demo Stream' : 'Resume Demo Stream'}
+          </button>
+        </div>
+
+        <table className="log-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Event ID</th>
+              <th>Type</th>
+              <th>Source Process</th>
+              <th>Target Path</th>
+              <th>Risk Level</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filteredDemo.length === 0 ? (
+              <tr>
+                <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 32, fontSize: '0.8rem' }}>
+                  NO MATCHING DEMO LOG ENTRIES
+                </td>
+              </tr>
+            ) : (
+              filteredDemo.map((log) => (
+                <tr key={log.idCounter} className={log.alert === 'CRITICAL' ? 'danger-row' : ''}>
+                  <td className="mono">{log.time}</td>
+                  <td style={{ fontWeight: 700 }}>{log.id}</td>
+                  <td>{log.type}</td>
+                  <td style={{ fontWeight: 600 }}>{log.process}</td>
+                  <td className="mono">{log.target}</td>
+                  <td>
+                    <span className={`badge ${log.alert.toLowerCase()}`}>{log.alert}</span>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
       </div>
     </div>
   );

@@ -33,36 +33,44 @@ const Sidebar = ({ activeTab, setActiveTab, onLogout, onRequestShikikan }) => {
                 fontSize: '0.55rem',
                 fontWeight: 700,
                 letterSpacing: 1,
-                color: 'var(--warning)',
-                border: '1px solid rgba(255,204,0,0.4)',
+                color: 'var(--danger)',
+                border: '1px solid var(--danger)',
                 padding: '1px 5px',
+                borderRadius: 3,
                 fontFamily: 'JetBrains Mono, monospace',
-              }}>NEW</span>
+              }}>LAB</span>
             )}
           </div>
         ))}
       </nav>
 
       <div className="sidebar-footer">
-        <div style={{ padding: '10px 20px', fontSize: '0.65rem', textTransform: 'uppercase', color: 'rgba(255,255,255,0.4)', letterSpacing: 1, marginTop: 10 }}>
+        <div style={{ padding: '10px 20px', fontSize: '0.65rem', textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: 1, marginTop: 10 }}>
           Advanced Access
         </div>
         <div
           className={`nav-item ${activeTab === 'beta' ? 'active' : ''}`}
           onClick={() => setActiveTab('beta')}
-          style={{ borderLeft: '3px solid #ff4d4d' }}
+          style={{ borderLeft: '3px solid var(--danger)' }}
         >
-          <Terminal size={18} color="#ff4d4d" />
-          <span style={{ color: '#ff4d4d' }}>GHOST - Shiki-kan</span>
+          <Terminal size={18} color="var(--danger)" />
+          <span style={{ color: 'var(--danger)' }}>GHOST - Shiki-kan</span>
         </div>
         
         <div
           className="nav-item"
           onClick={onRequestShikikan}
-          style={{ borderLeft: '3px solid transparent', paddingLeft: 35, marginTop: -5, marginBottom: 10 }}
+          style={{
+            borderLeft: '3px solid var(--request-orange)',
+            paddingLeft: 18,
+            marginTop: 4,
+            marginBottom: 10,
+            background: 'rgba(234, 88, 12, 0.1)',
+            borderRadius: '4px',
+          }}
         >
-          <Mail size={14} color="#f59e0b" />
-          <span style={{ color: '#f59e0b', fontSize: '0.75rem', textTransform: 'uppercase' }}>Request Access</span>
+          <Mail size={14} color="#ea580c" />
+          <span style={{ color: '#ea580c', fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase' }}>Request Access</span>
         </div>
         
         <div

@@ -281,6 +281,9 @@ def init_db(db_pool):
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS shikikan_requested BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_online BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active TIMESTAMP;",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS agent_enabled BOOLEAN DEFAULT TRUE;",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS monitored_folder VARCHAR(500);",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS lockdown_active BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;",
             "UPDATE users SET password_changed_at = COALESCE(created_at, CURRENT_TIMESTAMP) WHERE password_changed_at IS NULL;",
             "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS address VARCHAR(500);",
@@ -1060,7 +1063,7 @@ def verify():
         "username": user["username"],
         "email": user["email"],
         "role": role,
-        "expires_in": 600,  # 10 minutes in seconds (600s)
+        "expires_in": 3600,  # 60 minutes in seconds (3600s)
         "password_changed_at": age_info["password_changed_at"],
         "password_days_remaining": age_info["days_remaining"],
         "password_max_age_days": PASSWORD_MAX_AGE_DAYS,
@@ -1277,7 +1280,7 @@ def change_password():
             "username": user["username"],
             "email": user["email"],
             "role": role,
-            "expires_in": 600,
+            "expires_in": 3600,
             "password_days_remaining": PASSWORD_MAX_AGE_DAYS,
             "password_max_age_days": PASSWORD_MAX_AGE_DAYS,
         }), 200
@@ -1591,44 +1594,51 @@ def serve_agent_ps1():
     predefined_folder_escaped = predefined_folder.replace("`", "``").replace('"', '`"').replace("$", "`$")
 
     ps_script = f"""# ============================================================
-# SelectShans FolderGuard - Live In-Memory Endpoint Agent
-# Zero-Disk-Footprint (Runs purely in RAM via PowerShell)
+# SelectShans FolderGuard - Endpoint Monitoring Agent
 # ============================================================
 $ErrorActionPreference = 'SilentlyContinue'
-$ServerUrl = "{backend_url}"
+$ServerUrl = "{backend_url}".TrimEnd('/')
 $DetectorToken = "{token}"
 $PredefinedFolder = "{predefined_folder_escaped}"
 
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "   SelectShans FolderGuard - Live In-Memory Defense Agent   " -ForegroundColor Cyan
+Write-Host "   SelectShans FolderGuard - Endpoint Monitoring Agent      " -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "[*] Endpoint User ID: {info['user_id']} ({info['email']})" -ForegroundColor Gray
 Write-Host "[*] Target Server:    $ServerUrl" -ForegroundColor Gray
-Write-Host "[*] Disk Footprint:   0 MB (Operating entirely in RAM)" -ForegroundColor Green
+
+# Verify backend connectivity before starting
+try {{
+    $healthRes = Invoke-RestMethod -Uri "$ServerUrl/api/health" -Method Get -TimeoutSec 6
+    if ($healthRes.status -eq "ok") {{
+        Write-Host "[+] Backend API health check passed at $ServerUrl" -ForegroundColor Green
+    }}
+}} catch {{
+    Write-Host "[!] Warning: Could not reach $ServerUrl/api/health. Retrying via localhost..." -ForegroundColor Yellow
+}}
 
 # ------------------------------------------------------------
-# Step 1: User Folder Selection (Interactive / Graphical Picker)
+# Step 1: Select Monitored Folder
 # ------------------------------------------------------------
 $WatchFolder = ""
 if (-not [string]::IsNullOrWhiteSpace($PredefinedFolder) -and (Test-Path $PredefinedFolder)) {{
     $WatchFolder = (Resolve-Path $PredefinedFolder).Path
-    Write-Host "[+] Using specified protection folder: $WatchFolder" -ForegroundColor Green
+    Write-Host "[+] Monitoring specified folder: $WatchFolder" -ForegroundColor Green
 }} else {{
     Write-Host ""
     Write-Host "------------------------------------------------------------" -ForegroundColor Yellow
-    Write-Host " [?] CHOOSE FOLDER TO GUARD & INSTALL CANARY TRAP" -ForegroundColor Yellow
+    Write-Host " SELECT FOLDER TO MONITOR CONTINUOUSLY" -ForegroundColor Yellow
     Write-Host "------------------------------------------------------------" -ForegroundColor Yellow
-    Write-Host " Specify the target folder on your PC to protect:" -ForegroundColor White
-    Write-Host "  * Press [ENTER] to open the graphical Windows Folder Picker," -ForegroundColor Cyan
-    Write-Host "  * OR type/paste the target path directly (e.g. C:\MySafeFolder):" -ForegroundColor Cyan
-    $promptInput = Read-Host " Target Directory [Press ENTER for picker]"
+    Write-Host "  * Press [ENTER] to open the Windows Folder Picker," -ForegroundColor Cyan
+    Write-Host "  * OR paste the full folder path (e.g. D:\\DemoFolder):" -ForegroundColor Cyan
+    $promptInput = Read-Host " Target Folder [ENTER for Picker]"
 
     if ([string]::IsNullOrWhiteSpace($promptInput)) {{
         try {{
             Add-Type -AssemblyName System.Windows.Forms
             $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-            $dialog.Description = "Select Folder to Guard with SelectShans SOC"
+            $dialog.Description = "Select Folder to Monitor with SelectShans FolderGuard"
             $dialog.ShowNewFolderButton = $true
             $dialog.RootFolder = "MyComputer"
             $topForm = New-Object System.Windows.Forms.Form
@@ -1640,7 +1650,7 @@ if (-not [string]::IsNullOrWhiteSpace($PredefinedFolder) -and (Test-Path $Predef
             $topForm.Dispose()
             $dialog.Dispose()
         }} catch {{
-            Write-Host "[!] Note: Graphical picker not accessible in this terminal." -ForegroundColor Gray
+            Write-Host "[!] Graphical picker unavailable in this shell." -ForegroundColor Gray
         }}
     }} else {{
         $WatchFolder = $promptInput.Trim().Trim('"').Trim("'")
@@ -1648,67 +1658,126 @@ if (-not [string]::IsNullOrWhiteSpace($PredefinedFolder) -and (Test-Path $Predef
 
     if ([string]::IsNullOrWhiteSpace($WatchFolder)) {{
         $WatchFolder = [System.IO.Path]::Combine($env:USERPROFILE, "Documents")
-        Write-Host "[*] No folder selected. Defaulting to: $WatchFolder" -ForegroundColor Gray
+        Write-Host "[*] Defaulting to: $WatchFolder" -ForegroundColor Gray
     }}
 }}
 
 if (-not (Test-Path $WatchFolder)) {{
-    try {{
-        New-Item -ItemType Directory -Path $WatchFolder -Force | Out-Null
-        Write-Host "[+] Created target directory: $WatchFolder" -ForegroundColor Green
-    }} catch {{
-        $WatchFolder = [System.IO.Path]::Combine($env:USERPROFILE, "Documents")
-        if (-not (Test-Path $WatchFolder)) {{ New-Item -ItemType Directory -Path $WatchFolder -Force | Out-Null }}
-    }}
+    New-Item -ItemType Directory -Path $WatchFolder -Force | Out-Null
 }}
 $WatchFolder = (Resolve-Path $WatchFolder).Path
-Write-Host "[+] Active Guard Directory set to: $WatchFolder" -ForegroundColor Green
+Write-Host "[+] Protected Folder: $WatchFolder" -ForegroundColor Green
 
 # ------------------------------------------------------------
-# Step 2: Establish Handshake Ping to Backend
+# Step 2: Re-authorize & Handshake Ping to Backend
 # ------------------------------------------------------------
 try {{
-    $pingJson = @{{ token = $DetectorToken }} | ConvertTo-Json
+    $pingJson = @{{ token = $DetectorToken; folder = $WatchFolder; authorize = $true }} | ConvertTo-Json
     $res = Invoke-RestMethod -Uri "$ServerUrl/api/detector/ping" -Method Post -Body $pingJson -ContentType "application/json" -TimeoutSec 8
     if ($res.status -eq "pong") {{
-        Write-Host "[+] Connection established! Telemetry stream is ACTIVE." -ForegroundColor Green
+        Write-Host "[+] Connected to SOC Backend ($ServerUrl). Telemetry ACTIVE." -ForegroundColor Green
     }}
 }} catch {{
-    Write-Host "[!] Warning: Server ping failed at $ServerUrl. Ensure backend is reachable." -ForegroundColor Yellow
+    Write-Host "[!] Error reaching $ServerUrl/api/detector/ping: $($_.Exception.Message)" -ForegroundColor Red
 }}
 
 # ------------------------------------------------------------
-# Step 3: Deploy Canary Trap & Persistent Launcher in Target Folder
+# Step 3: Deploy Canary Decoy File
 # ------------------------------------------------------------
-$canaryPath = Join-Path $WatchFolder "decoy_canary.xlsx"
+$canaryName = ".selectshans_canary_decoy.xlsx"
+$canaryPath = Join-Path $WatchFolder $canaryName
 try {{
-    [System.IO.File]::WriteAllText($canaryPath, "SELECTSHANS_CANARY_INTEGRITY_CHECK_CANARY_DO_NOT_MODIFY")
-    Write-Host "[+] Active Canary Trap deployed at: $canaryPath" -ForegroundColor Green
+    [System.IO.File]::WriteAllText($canaryPath, "SELECTSHANS_CANARY_INTEGRITY_CHECK_DO_NOT_MODIFY")
+    Write-Host "[+] Canary decoy armed: $canaryPath" -ForegroundColor Green
 }} catch {{
-    Write-Host "[!] Note: Could not deploy canary in $WatchFolder" -ForegroundColor Gray
+    Write-Host "[!] Could not deploy canary in $WatchFolder" -ForegroundColor Yellow
 }}
 
-$launcherBat = Join-Path $WatchFolder "Start-FolderGuard.bat"
-try {{
-    $batScript = "@echo off`r`ntitle SelectShans FolderGuard Agent`r`necho ========================================================`r`necho   SelectShans FolderGuard - Active Defense Launcher`r`necho ========================================================`r`npowershell -NoProfile -ExecutionPolicy Bypass -Command `"irm '$ServerUrl/api/agent.ps1?token=$DetectorToken&server=$ServerUrl&folder=' + [System.Uri]::EscapeDataString('$WatchFolder') | iex`"`r`npause"
-    [System.IO.File]::WriteAllText($launcherBat, $batScript)
-    Write-Host "[+] Quick-Launcher installed at: $launcherBat" -ForegroundColor Cyan
-}} catch {{}}
-
 # ------------------------------------------------------------
-# Step 4: Setup Native Windows FileSystemWatcher
+# Step 4: Thread-Safe FileSystemWatcher + ConcurrentQueue
 # ------------------------------------------------------------
+$eventQueue = [System.Collections.Concurrent.ConcurrentQueue[psobject]]::new()
 $fsw = New-Object System.IO.FileSystemWatcher
 $fsw.Path = $WatchFolder
 $fsw.IncludeSubdirectories = $true
+$fsw.InternalBufferSize = 65536
+$fsw.NotifyFilter = [System.IO.NotifyFilters]::FileName -bor [System.IO.NotifyFilters]::LastWrite -bor [System.IO.NotifyFilters]::Size
 $fsw.EnableRaisingEvents = $true
 
-$script:renameHistory = [System.Collections.Generic.List[datetime]]::new()
-$script:syncLock = [object]::new()
-$ransomExtensions = @(".locked", ".crypto", ".enc", ".crypt", ".wnry", ".vault", ".crypted", ".ransom")
+$onRenamed = Register-ObjectEvent $fsw Renamed -MessageData $eventQueue -Action {{
+    $q = $Event.MessageData
+    $q.Enqueue([PSCustomObject]@{{
+        Kind = "Renamed"
+        FullPath = $Event.SourceEventArgs.FullPath
+        OldPath = $Event.SourceEventArgs.OldFullPath
+        Time = [datetime]::UtcNow
+    }})
+}}
+$onCreated = Register-ObjectEvent $fsw Created -MessageData $eventQueue -Action {{
+    $q = $Event.MessageData
+    $q.Enqueue([PSCustomObject]@{{
+        Kind = "Created"
+        FullPath = $Event.SourceEventArgs.FullPath
+        OldPath = ""
+        Time = [datetime]::UtcNow
+    }})
+}}
+$onChanged = Register-ObjectEvent $fsw Changed -MessageData $eventQueue -Action {{
+    $q = $Event.MessageData
+    $q.Enqueue([PSCustomObject]@{{
+        Kind = "Changed"
+        FullPath = $Event.SourceEventArgs.FullPath
+        OldPath = ""
+        Time = [datetime]::UtcNow
+    }})
+}}
+$onDeleted = Register-ObjectEvent $fsw Deleted -MessageData $eventQueue -Action {{
+    $q = $Event.MessageData
+    $q.Enqueue([PSCustomObject]@{{
+        Kind = "Deleted"
+        FullPath = $Event.SourceEventArgs.FullPath
+        OldPath = ""
+        Time = [datetime]::UtcNow
+    }})
+}}
 
-Function Send-SecurityAlert {{
-    param($EventType, $TargetFile, $Severity, $Details)
+$ransomExtensions = @(".locked", ".crypto", ".enc", ".crypt", ".wnry", ".vault", ".crypted", ".ransom", ".locky", ".cerber", ".zepto", ".ryuk", ".blackcat", ".darkside")
+$compressedExtensions = @(".zip", ".gz", ".7z", ".rar", ".png", ".jpg", ".jpeg", ".mp4", ".pdf", ".docx", ".xlsx")
+$renameTimes = [System.Collections.Generic.List[datetime]]::new()
+$writeTimes = [System.Collections.Generic.List[datetime]]::new()
+$deleteTimes = [System.Collections.Generic.List[datetime]]::new()
+$lastAlertByKey = @{{}}
+
+function Get-FileEntropy($path) {{
+    try {{
+        if (-not (Test-Path $path -PathType Leaf)) {{ return 0.0 }}
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        if ($bytes.Length -eq 0) {{ return 0.0 }}
+        $sampleLen = [Math]::Min($bytes.Length, 65536)
+        $counts = New-Object int[] 256
+        for ($i = 0; $i -lt $sampleLen; $i++) {{
+            $counts[$bytes[$i]]++
+        }}
+        $entropy = 0.0
+        for ($b = 0; $b -lt 256; $b++) {{
+            if ($counts[$b] -gt 0) {{
+                $p = $counts[$b] / [double]$sampleLen
+                $entropy -= $p * [Math]::Log($p, 2)
+            }}
+        }}
+        return [Math]::Round($entropy, 2)
+    }} catch {{
+        return 0.0
+    }}
+}}
+
+function Send-SecurityAlert($EventType, $TargetFile, $Severity, $Score, $Details, $EventCount) {{
+    $key = "$EventType|$TargetFile"
+    $now = [datetime]::UtcNow
+    if ($lastAlertByKey.ContainsKey($key) -and ($now - $lastAlertByKey[$key]).TotalSeconds -lt 4) {{
+        return
+    }}
+    $lastAlertByKey[$key] = $now
     try {{
         $payload = @{{
             token = $DetectorToken
@@ -1718,79 +1787,102 @@ Function Send-SecurityAlert {{
                     directory = $WatchFolder
                     target_file = $TargetFile
                     severity = $Severity
-                    score = if ($Severity -eq "CRITICAL") {{ 95 }} else {{ 65 }}
-                    detector_id = "ps-in-memory-agent"
+                    score = $Score
+                    detector_id = "ps-endpoint-agent"
                     hostname = $env:COMPUTERNAME
-                    event_count = 1
-                    action_taken = "Flagged & Streamed to Dashboard"
-                    process_name = "FolderGuard-In-Memory"
+                    event_count = $EventCount
+                    action_taken = "Flagged & Streamed to SOC Console"
+                    process_name = "FolderGuard-Agent"
                     details = $Details
                 }}
             )
         }} | ConvertTo-Json -Depth 5
-        Invoke-RestMethod -Uri "$ServerUrl/api/detector/sync-activities" -Method Post -Body $payload -ContentType "application/json" -TimeoutSec 5 | Out-Null
-        Write-Host "[ALERT STREAMED] $Severity - $EventType on $TargetFile" -ForegroundColor Red
+        Invoke-RestMethod -Uri "$ServerUrl/api/detector/sync-activities" -Method Post -Body $payload -ContentType "application/json" -TimeoutSec 6 | Out-Null
+        Write-Host "[ALERT STREAMED] $Severity ($Score/100) - $EventType on $TargetFile :: $Details" -ForegroundColor Red
     }} catch {{
-        Write-Host "[!] Error streaming alert: $_" -ForegroundColor DarkGray
-    }}
-}}
-
-$onRenamed = Register-ObjectEvent $fsw Renamed -Action {{
-    $newName = $Event.SourceEventArgs.FullPath
-    $oldName = $Event.SourceEventArgs.OldFullPath
-    $ext = [System.IO.Path]::GetExtension($newName).ToLower()
-    $fileName = [System.IO.Path]::GetFileName($newName)
-
-    if ($oldName -like "*decoy_canary.xlsx*" -or $newName -like "*decoy_canary.xlsx*") {{
-        Send-SecurityAlert -EventType "canary_tamper" -TargetFile "decoy_canary.xlsx" -Severity "CRITICAL" -Details "Canary trap decoy file was renamed or modified"
-        return
-    }}
-
-    if ($ransomExtensions -contains $ext) {{
-        Send-SecurityAlert -EventType "ransomware_extension_rename" -TargetFile $fileName -Severity "CRITICAL" -Details "File renamed with known ransomware extension: $ext"
-        return
-    }}
-
-    [System.Threading.Monitor]::Enter($script:syncLock)
-    try {{
-        $now = [datetime]::Now
-        $script:renameHistory.Add($now)
-        $script:renameHistory.RemoveAll([Predicate[datetime]]{{ param($t) ($now - $t).TotalSeconds -gt 2 }}) | Out-Null
-        if ($script:renameHistory.Count -ge 3) {{
-            Send-SecurityAlert -EventType "mass_rename" -TargetFile $fileName -Severity "HIGH" -Details "Rapid file renaming detected: $($script:renameHistory.Count) files in 2 seconds"
-            $script:renameHistory.Clear()
-        }}
-    }} finally {{
-        [System.Threading.Monitor]::Exit($script:syncLock)
-    }}
-}}
-
-$onChanged = Register-ObjectEvent $fsw Changed -Action {{
-    $fullPath = $Event.SourceEventArgs.FullPath
-    if ($fullPath -like "*decoy_canary.xlsx*") {{
-        Send-SecurityAlert -EventType "canary_tamper" -TargetFile "decoy_canary.xlsx" -Severity "CRITICAL" -Details "Unauthorized modification to canary trap decoy"
+        Write-Host "[!] Failed to stream alert to $ServerUrl : $($_.Exception.Message)" -ForegroundColor Yellow
     }}
 }}
 
 Write-Host ""
-Write-Host "[*] FolderGuard is actively watching '$WatchFolder' for pre-encryption signatures." -ForegroundColor Green
-Write-Host "[*] Status: ONLINE. Press Ctrl+C at any time to disconnect.`n" -ForegroundColor Cyan
+Write-Host "[*] Monitoring '$WatchFolder' continuously (press Ctrl+C or revoke from Dashboard to stop)." -ForegroundColor Cyan
 
+$tick = 0
 try {{
     while ($true) {{
-        Start-Sleep -Seconds 5
-        try {{
-            $pingJson = @{{ token = $DetectorToken }} | ConvertTo-Json
-            Invoke-RestMethod -Uri "$ServerUrl/api/detector/ping" -Method Post -Body $pingJson -ContentType "application/json" -TimeoutSec 5 | Out-Null
-        }} catch {{ }}
+        $item = $null
+        while ($eventQueue.TryDequeue([ref]$item)) {{
+            $fullPath = $item.FullPath
+            $oldPath = $item.OldPath
+            $fileName = [System.IO.Path]::GetFileName($fullPath)
+            $ext = [System.IO.Path]::GetExtension($fullPath).ToLower()
+            $now = $item.Time
+
+            if (($fullPath -like "*$canaryName*") -or ($oldPath -like "*$canaryName*")) {{
+                Send-SecurityAlert "canary_tamper" $canaryName "CRITICAL" 95 "Canary decoy file tampered ($($item.Kind))" 1
+                continue
+            }}
+
+            if ($item.Kind -eq "Renamed") {{
+                if ($ransomExtensions -contains $ext) {{
+                    Send-SecurityAlert "ransomware_extension_rename" $fileName "CRITICAL" 95 "File renamed with ransomware extension '$ext'" 1
+                }}
+                $renameTimes.Add($now)
+                $renameTimes.RemoveAll([Predicate[datetime]]{{ param($t) ($now - $t).TotalSeconds -gt 5 }}) | Out-Null
+                if ($renameTimes.Count -ge 3) {{
+                    Send-SecurityAlert "mass_rename" $fileName "HIGH" 80 "Rapid file renaming burst: $($renameTimes.Count) files in 5s" $renameTimes.Count
+                    $renameTimes.Clear()
+                }}
+            }}
+            elseif ($item.Kind -eq "Created" -or $item.Kind -eq "Changed") {{
+                if ($ransomExtensions -contains $ext) {{
+                    Send-SecurityAlert "ransomware_extension_rename" $fileName "CRITICAL" 95 "Ransomware extension '$ext' written on disk" 1
+                }} elseif (-not ($compressedExtensions -contains $ext)) {{
+                    $ent = Get-FileEntropy $fullPath
+                    if ($ent -ge 7.2) {{
+                        Send-SecurityAlert "entropy_surge" $fileName "CRITICAL" 90 "High Shannon entropy ($ent / 8.00) indicates encryption in $fileName" 1
+                    }}
+                }}
+                $writeTimes.Add($now)
+                $writeTimes.RemoveAll([Predicate[datetime]]{{ param($t) ($now - $t).TotalSeconds -gt 5 }}) | Out-Null
+                if ($writeTimes.Count -ge 5) {{
+                    Send-SecurityAlert "mass_modification" $fileName "HIGH" 75 "Rapid file modification burst: $($writeTimes.Count) writes in 5s" $writeTimes.Count
+                    $writeTimes.Clear()
+                }}
+            }}
+            elseif ($item.Kind -eq "Deleted") {{
+                $deleteTimes.Add($now)
+                $deleteTimes.RemoveAll([Predicate[datetime]]{{ param($t) ($now - $t).TotalSeconds -gt 5 }}) | Out-Null
+                if ($deleteTimes.Count -ge 4) {{
+                    Send-SecurityAlert "mass_deletion" $fileName "HIGH" 75 "Rapid file deletion burst: $($deleteTimes.Count) deletes in 5s" $deleteTimes.Count
+                    $deleteTimes.Clear()
+                }}
+            }}
+        }}
+
+        Start-Sleep -Milliseconds 250
+        $tick++
+        if ($tick -ge 20) {{
+            $tick = 0
+            try {{
+                $pingJson = @{{ token = $DetectorToken; folder = $WatchFolder }} | ConvertTo-Json
+                $pingRes = Invoke-RestMethod -Uri "$ServerUrl/api/detector/ping" -Method Post -Body $pingJson -ContentType "application/json" -TimeoutSec 5
+                if ($pingRes.enabled -eq $false) {{
+                    Write-Host "`n[!] Agent permission was revoked or System Lockdown activated from Dashboard. Stopping agent." -ForegroundColor Yellow
+                    break
+                }}
+            }} catch {{ }}
+        }}
     }}
 }} finally {{
     Write-Host "`n[*] Stopping FolderGuard Agent..." -ForegroundColor Yellow
     Unregister-Event -SourceIdentifier $onRenamed.Name -ErrorAction SilentlyContinue
+    Unregister-Event -SourceIdentifier $onCreated.Name -ErrorAction SilentlyContinue
     Unregister-Event -SourceIdentifier $onChanged.Name -ErrorAction SilentlyContinue
+    Unregister-Event -SourceIdentifier $onDeleted.Name -ErrorAction SilentlyContinue
     $fsw.Dispose()
     if (Test-Path $canaryPath) {{ Remove-Item $canaryPath -Force -ErrorAction SilentlyContinue }}
-    Write-Host "[+] Canary safely removed. Agent session closed." -ForegroundColor Gray
+    Write-Host "[+] Canary disarmed. Agent stopped cleanly." -ForegroundColor Gray
 }}
 """
     return ps_script, 200, {'Content-Type': 'text/plain; charset=utf-8'}
@@ -2010,6 +2102,9 @@ def get_detector_activities():
         conn.close()
 
 
+_agent_folders = {}  # user_id -> monitored folder path
+
+
 @app.route('/api/detector/ping', methods=['POST'])
 def detector_ping():
     data = request.get_json() or {}
@@ -2020,8 +2115,58 @@ def detector_ping():
         return jsonify({"error": "Invalid token"}), 401
 
     user_id = info["user_id"]
-    _active_detectors[user_id] = datetime.now(timezone.utc)
-    return jsonify({"status": "pong", "active": True}), 200
+    folder = (data.get("folder") or "").strip()
+    authorize = bool(data.get("authorize"))
+
+    if folder:
+        _agent_folders[user_id] = folder
+
+    agent_enabled = True
+    lockdown_active = False
+    try:
+        conn = pool.get_connection()
+        try:
+            cursor = conn.cursor()
+            if authorize:
+                cursor.execute(
+                    "UPDATE users SET agent_enabled = TRUE, lockdown_active = FALSE, monitored_folder = COALESCE(NULLIF(%s, ''), monitored_folder) WHERE id = %s",
+                    (folder, user_id)
+                )
+                conn.commit()
+            elif folder:
+                cursor.execute(
+                    "UPDATE users SET monitored_folder = %s WHERE id = %s AND (monitored_folder IS DISTINCT FROM %s)",
+                    (folder, user_id, folder)
+                )
+                conn.commit()
+            cursor.execute("SELECT agent_enabled, lockdown_active, monitored_folder FROM users WHERE id = %s", (user_id,))
+            row = cursor.fetchone()
+            if row:
+                agent_enabled = bool(row.get("agent_enabled", True)) and not bool(row.get("lockdown_active", False))
+                lockdown_active = bool(row.get("lockdown_active", False))
+                if not folder and row.get("monitored_folder"):
+                    _agent_folders[user_id] = row["monitored_folder"]
+            cursor.close()
+        except Exception:
+            try: conn.rollback()
+            except Exception: pass
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+    if agent_enabled:
+        _active_detectors[user_id] = datetime.now(timezone.utc)
+    else:
+        _active_detectors.pop(user_id, None)
+
+    return jsonify({
+        "status": "pong",
+        "active": agent_enabled,
+        "enabled": agent_enabled,
+        "lockdown_active": lockdown_active,
+        "monitored_folder": _agent_folders.get(user_id, "")
+    }), 200
 
 
 @app.route('/api/detector/status', methods=['GET'])
@@ -2035,12 +2180,402 @@ def detector_status():
     if not is_admin or not target_user_id:
         target_user_id = current_user_id
 
-    last_ping = _active_detectors.get(target_user_id)
-    if not last_ping:
-        return jsonify({"active": False}), 200
+    agent_enabled = True
+    monitored_folder = _agent_folders.get(target_user_id, "")
+    try:
+        conn = pool.get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT agent_enabled, lockdown_active, monitored_folder FROM users WHERE id = %s", (target_user_id,))
+            row = cursor.fetchone()
+            if row:
+                agent_enabled = bool(row.get("agent_enabled", True)) and not bool(row.get("lockdown_active", False))
+                if row.get("monitored_folder"):
+                    monitored_folder = row["monitored_folder"]
+            cursor.close()
+        except Exception:
+            try: conn.rollback()
+            except Exception: pass
+        finally:
+            conn.close()
+    except Exception:
+        pass
 
-    is_active = (datetime.now(timezone.utc) - last_ping).total_seconds() < 15
-    return jsonify({"active": is_active}), 200
+    last_ping = _active_detectors.get(target_user_id)
+    is_active = bool(last_ping and agent_enabled and (datetime.now(timezone.utc) - last_ping).total_seconds() < 15)
+    return jsonify({
+        "active": is_active,
+        "agent_enabled": agent_enabled,
+        "monitored_folder": monitored_folder,
+    }), 200
+
+
+@app.route('/api/detector/stop-agent', methods=['POST'])
+@token_required
+def stop_detector_agent():
+    user_id = g.user['user_id']
+    _active_detectors.pop(user_id, None)
+    conn = pool.get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE users SET agent_enabled = FALSE WHERE id = %s", (user_id,))
+        cursor.execute(
+            "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+            (user_id, "AGENT_PERMISSION_REVOKED", "User revoked endpoint folder monitoring permission", request.remote_addr)
+        )
+        conn.commit()
+        cursor.close()
+        return jsonify({"status": "stopped", "agent_enabled": False}), 200
+    except Exception as e:
+        try: conn.rollback()
+        except Exception: pass
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/api/detector/authorize-agent', methods=['POST'])
+@token_required
+def authorize_detector_agent():
+    user_id = g.user['user_id']
+    conn = pool.get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE users SET agent_enabled = TRUE, lockdown_active = FALSE WHERE id = %s", (user_id,))
+        cursor.execute(
+            "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+            (user_id, "AGENT_PERMISSION_GRANTED", "User re-authorized endpoint folder monitoring agent", request.remote_addr)
+        )
+        conn.commit()
+        cursor.close()
+        return jsonify({"status": "authorized", "agent_enabled": True}), 200
+    except Exception as e:
+        try: conn.rollback()
+        except Exception: pass
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
+
+# =====================================================
+# MULTI-MODULE EMAIL OTP VERIFICATION & REAL-TIME SHIELD / SOAR / ENCRYPTION LAB
+# =====================================================
+
+_VALID_ACTION_OTP_TYPES = {"active_shield", "manual_lockdown", "soar_panel", "learn_hub"}
+
+
+@app.route('/api/otp/action/request', methods=['POST'])
+@token_required
+def request_action_otp():
+    data = request.json or {}
+    action_type = (data.get("action_type") or "").strip().lower()
+    if action_type not in _VALID_ACTION_OTP_TYPES:
+        return jsonify({"error": "Unsupported OTP action type"}), 400
+
+    user_id = g.user['user_id']
+    email = g.user['email']
+    otp = ''.join(secrets.choice("0123456789") for _ in range(6))
+
+    conn = pool.get_connection()
+    try:
+        store_auth_challenge(conn, email, f"action_{action_type}", otp, action_type, expiry_minutes=5)
+    finally:
+        conn.close()
+
+    label = action_type.replace("_", " ").title()
+    html_body = f"""
+    <div style="background:#0f172a;color:#f8fafc;font-family:sans-serif;padding:28px;border:2px solid #2563eb;border-radius:8px;max-width:520px;margin:0 auto;text-align:center;">
+      <h2 style="color:#38bdf8;margin-top:0;">SelectShans Security Verification</h2>
+      <p>Verification requested for: <strong>{html.escape(label)}</strong></p>
+      <div style="background:#1e293b;border:1px dashed #38bdf8;padding:16px;margin:18px 0;border-radius:6px;">
+        <div style="font-size:12px;color:#94a3b8;">ONE-TIME PASSWORD (OTP)</div>
+        <div style="font-size:32px;font-weight:bold;letter-spacing:6px;color:#ffffff;">{otp}</div>
+      </div>
+      <p style="font-size:12px;color:#94a3b8;">Valid for 5 minutes. Do not share this code.</p>
+    </div>
+    """
+
+    handled_ok, delivered_remotely = send_email_with_delivery_info(
+        email,
+        f"SelectShans OTP: {label}",
+        f"Your SelectShans verification OTP for {label} is: {otp}\nValid for 5 minutes.",
+        html_body=html_body
+    )
+    if not handled_ok:
+        return jsonify({"error": "Failed to send verification OTP email."}), 503
+
+    if not delivered_remotely and APP_ENV.lower() != "production":
+        return jsonify({
+            "pending": True,
+            "action_type": action_type,
+            "email": email,
+            "dev_otp": otp,
+            "notice": "Demo/Dev mode: Email offline. OTP auto-provided."
+        }), 200
+
+    return jsonify({
+        "pending": True,
+        "action_type": action_type,
+        "email": email,
+        "message": f"OTP sent to {email} for {label}."
+    }), 200
+
+
+@app.route('/api/otp/action/verify', methods=['POST'])
+@token_required
+def verify_action_otp():
+    data = request.json or {}
+    action_type = (data.get("action_type") or "").strip().lower()
+    candidate_otp = str(data.get("otp") or "").strip()
+    if action_type not in _VALID_ACTION_OTP_TYPES:
+        return jsonify({"error": "Unsupported OTP action type"}), 400
+
+    user_id = g.user['user_id']
+    email = g.user['email']
+    conn = pool.get_connection()
+    try:
+        is_valid, err_msg, status_code = verify_auth_challenge(conn, email, f"action_{action_type}", candidate_otp, action_type)
+        if not is_valid:
+            return jsonify({"error": err_msg}), status_code
+
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+            (user_id, f"OTP_VERIFIED_{action_type.upper()}", f"Email OTP verified for {action_type}", request.remote_addr)
+        )
+        conn.commit()
+        cursor.close()
+    finally:
+        conn.close()
+
+    action_token = jwt.encode(
+        {
+            "user_id": user_id,
+            "action_type": action_type,
+            "iat": datetime.now(timezone.utc),
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=30),
+        },
+        JWT_SECRET,
+        algorithm="HS256"
+    )
+    return jsonify({"verified": True, "action_type": action_type, "action_token": action_token}), 200
+
+
+@app.route('/api/shield/status', methods=['GET'])
+@token_required
+def get_shield_status():
+    user_id = g.user['user_id']
+    last_ping = _active_detectors.get(user_id)
+    agent_online = bool(last_ping and (datetime.now(timezone.utc) - last_ping).total_seconds() < 15)
+
+    conn = pool.get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT agent_enabled, lockdown_active, monitored_folder FROM users WHERE id = %s", (user_id,))
+        u_row = cursor.fetchone() or {}
+        lockdown_active = bool(u_row.get("lockdown_active", False))
+        agent_enabled = bool(u_row.get("agent_enabled", True))
+        monitored_folder = u_row.get("monitored_folder") or _agent_folders.get(user_id, "")
+
+        cursor.execute("SELECT COUNT(*) as cnt FROM alerts WHERE resolved = FALSE")
+        unresolved_alerts = (cursor.fetchone() or {}).get("cnt", 0)
+
+        cursor.execute(
+            "SELECT COUNT(*) as cnt FROM detector_activities WHERE user_id = %s AND severity IN ('HIGH', 'CRITICAL')",
+            (user_id,)
+        )
+        blocked_count = (cursor.fetchone() or {}).get("cnt", 0)
+
+        cursor.execute(
+            """
+            SELECT id, event_type, directory, target_file, severity, details, created_at
+            FROM detector_activities
+            WHERE user_id = %s
+            ORDER BY created_at DESC
+            LIMIT 10
+            """,
+            (user_id,)
+        )
+        recent_activities = cursor.fetchall() or []
+        cursor.close()
+    except Exception as e:
+        try: conn.rollback()
+        except Exception: pass
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
+    honeypots = []
+    canary_breached = any("canary" in (a.get("event_type") or "").lower() for a in recent_activities)
+    if monitored_folder:
+        clean_folder = monitored_folder.rstrip("/\\")
+        canary_file = f"{clean_folder}\\.selectshans_canary_decoy.xlsx"
+        honeypots.append({
+            "path": canary_file,
+            "status": "TAMPER DETECTED" if canary_breached else ("ARMED & WATCHED" if agent_online else "DEPLOYED (AGENT OFFLINE)"),
+            "secure": not canary_breached,
+        })
+    for act in recent_activities:
+        if "canary" in (act.get("event_type") or "").lower():
+            honeypots.append({
+                "path": f"{act.get('directory', '')}/{act.get('target_file', 'canary')}",
+                "status": f"{act.get('severity', 'CRITICAL')} BREACH",
+                "secure": False,
+                "timestamp": act["created_at"].isoformat() if act.get("created_at") else None,
+            })
+
+    honeypots_active = (1 if (monitored_folder and agent_online and agent_enabled and not lockdown_active) else 0)
+    return jsonify({
+        "agent_online": agent_online and agent_enabled and not lockdown_active,
+        "agent_enabled": agent_enabled,
+        "lockdown_active": lockdown_active,
+        "monitored_folder": monitored_folder,
+        "honeypots_active": honeypots_active,
+        "threats_flagged": blocked_count + unresolved_alerts,
+        "unresolved_alerts": unresolved_alerts,
+        "honeypots": honeypots,
+    }), 200
+
+
+@app.route('/api/shield/lockdown', methods=['POST'])
+@token_required
+def toggle_manual_lockdown():
+    data = request.json or {}
+    activate = bool(data.get("activate", True))
+    candidate_otp = str(data.get("otp") or "").strip()
+    if not candidate_otp:
+        return jsonify({"error": "OTP verification is required for Manual System Lockdown."}), 400
+
+    user_id = g.user['user_id']
+    email = g.user['email']
+    conn = pool.get_connection()
+    try:
+        is_valid, err_msg, status_code = verify_auth_challenge(conn, email, "action_manual_lockdown", candidate_otp, "manual_lockdown")
+        if not is_valid:
+            return jsonify({"error": err_msg}), status_code
+
+        cursor = conn.cursor()
+        if activate:
+            _active_detectors.pop(user_id, None)
+            cursor.execute("UPDATE users SET lockdown_active = TRUE, agent_enabled = FALSE WHERE id = %s", (user_id,))
+            cursor.execute(
+                """
+                INSERT INTO alerts (severity, process_name, pid, trigger_reason, action_taken, resolved)
+                VALUES ('CRITICAL', 'SOC Active Shield', 0, %s, 'Manual System Lockdown Activated — Endpoint Isolated', FALSE)
+                """,
+                (f"Manual System Lockdown triggered by {g.user['username']}",)
+            )
+            cursor.execute(
+                "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+                (user_id, "MANUAL_LOCKDOWN_ACTIVATED", "System lockdown engaged after OTP verification", request.remote_addr)
+            )
+        else:
+            cursor.execute("UPDATE users SET lockdown_active = FALSE, agent_enabled = TRUE WHERE id = %s", (user_id,))
+            cursor.execute(
+                "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+                (user_id, "MANUAL_LOCKDOWN_DEACTIVATED", "System lockdown released after OTP verification", request.remote_addr)
+            )
+        conn.commit()
+        cursor.close()
+    except Exception as e:
+        try: conn.rollback()
+        except Exception: pass
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
+    send_email_safe(
+        email,
+        "SelectShans Alert: System Lockdown " + ("ACTIVATED" if activate else "RELEASED"),
+        f"Manual System Lockdown was {'ACTIVATED' if activate else 'DEACTIVATED'} for {g.user['username']}."
+    )
+    return jsonify({"lockdown_active": activate, "agent_enabled": not activate}), 200
+
+
+@app.route('/api/encryption-lab/generate-key', methods=['POST'])
+@token_required
+def encryption_lab_generate_key():
+    data = request.json or {}
+    file_count = int(data.get("file_count") or 0)
+    user_id = g.user['user_id']
+    email = g.user['email']
+    decryption_key = f"SHANS-{secrets.token_hex(4).upper()}-{secrets.token_hex(4).upper()}"
+
+    conn = pool.get_connection()
+    try:
+        store_auth_challenge(conn, email, "encryption_lab", decryption_key, "enc_lab", expiry_minutes=60)
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+            (user_id, "ENCRYPTION_LAB_ENCRYPTED", f"Encrypted {file_count} item(s) in Encryption Lab; decryption key emailed", request.remote_addr)
+        )
+        conn.commit()
+        cursor.close()
+    except Exception as e:
+        try: conn.rollback()
+        except Exception: pass
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
+    html_body = f"""
+    <div style="background:#0f172a;color:#f8fafc;font-family:sans-serif;padding:28px;border:2px solid #2563eb;border-radius:8px;max-width:540px;margin:0 auto;text-align:center;">
+      <h2 style="color:#38bdf8;margin-top:0;">SelectShans Encryption Lab — Decryption Key</h2>
+      <p>You encrypted <strong>{file_count}</strong> file(s) in the Encryption Lab.</p>
+      <div style="background:#1e293b;border:1px dashed #38bdf8;padding:16px;margin:18px 0;border-radius:6px;">
+        <div style="font-size:12px;color:#94a3b8;">PERSONAL DECRYPTION KEY</div>
+        <div style="font-size:24px;font-weight:bold;letter-spacing:2px;color:#ffffff;font-family:monospace;">{decryption_key}</div>
+      </div>
+      <p style="font-size:12px;color:#94a3b8;">Enter this key in the Encryption Lab to restore your files. Valid for 60 minutes.</p>
+    </div>
+    """
+    handled_ok, delivered_remotely = send_email_with_delivery_info(
+        email,
+        "SelectShans Encryption Lab — Your Decryption Key",
+        f"Your personal Encryption Lab decryption key is: {decryption_key}\nFiles encrypted: {file_count}\nValid for 60 minutes.",
+        html_body=html_body
+    )
+
+    resp = {
+        "status": "key_generated",
+        "email": email,
+        "emailed": bool(delivered_remotely),
+        "message": f"Decryption key sent to your personal email ({email})." if delivered_remotely else "Email offline in dev mode; key provided below.",
+    }
+    if not delivered_remotely and APP_ENV.lower() != "production":
+        resp["dev_key"] = decryption_key
+    return jsonify(resp), 200
+
+
+@app.route('/api/encryption-lab/verify-key', methods=['POST'])
+@token_required
+def encryption_lab_verify_key():
+    data = request.json or {}
+    candidate_key = str(data.get("key") or "").strip()
+    user_id = g.user['user_id']
+    email = g.user['email']
+    if not candidate_key:
+        return jsonify({"error": "Decryption key is required"}), 400
+
+    conn = pool.get_connection()
+    try:
+        is_valid, err_msg, status_code = verify_auth_challenge(conn, email, "encryption_lab", candidate_key, "enc_lab")
+        if not is_valid:
+            return jsonify({"error": err_msg or "Invalid decryption key"}), status_code
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO audit_log (user_id, action, description, ip_address) VALUES (%s, %s, %s, %s)",
+            (user_id, "ENCRYPTION_LAB_DECRYPTED", "Files restored in Encryption Lab; audit recorded in PostgreSQL", request.remote_addr)
+        )
+        conn.commit()
+        cursor.close()
+        return jsonify({"verified": True, "message": "Decryption key verified. Files restored."}), 200
+    except Exception as e:
+        try: conn.rollback()
+        except Exception: pass
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
 
 # =====================================================
 # LOG FILE UPLOAD
@@ -2134,6 +2669,7 @@ def analyze_file():
             return jsonify(result), 413
 
         # Run heuristic and signature analysis
+        t0 = time.perf_counter()
         result = analyze_file_data(
             filename=safe_filename,
             file_data=file_data,
@@ -2141,6 +2677,8 @@ def analyze_file():
             original_size=actual_size
         )
         result["relative_path"] = safe_rel_path
+        result["scan_time_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        result["analyzed_at"] = datetime.now(timezone.utc).isoformat()
 
         # Log alert to SOC alerts database if malicious or high-risk suspicious
         if result.get("verdict") == "MALICIOUS" or (result.get("verdict") == "SUSPICIOUS" and result.get("risk_score", 0) >= 60):

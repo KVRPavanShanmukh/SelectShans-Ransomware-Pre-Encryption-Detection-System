@@ -5,36 +5,29 @@
 
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap');
 
-/* --- CYBER COLOR VARIABLES --- */
+/* --- LIGHT THEME DEFAULT (BLUE, RED, AND ORANGE ONLY FOR REQUEST ACCESS) --- */
 :root {
   /* Background layers */
-  --bg-dark: #f0f4f8;
+  --bg-dark: #f1f5f9;
   --bg-section: #e2e8f0;
   --bg-sidebar: #ffffff;
   --bg-card: #ffffff;
-  --card-border: rgba(0, 0, 0, 0.1);
+  --card-border: rgba(37, 99, 235, 0.16);
 
-  /* Neon palette */
-  --primary: #00d4aa;
-  /* Teal-green cyber */
-  --primary-bright: #00ff41;
-  /* Matrix green (accents, glows) */
-  --primary-light: #00f5ff;
-  /* Neon cyan (highlights) */
-  --danger: #ff3366;
-  /* Hot red-pink */
-  --warning: #ffcc00;
-  /* Electric yellow */
-  --success: #00ff88;
-  /* Neon green success */
-  --purple: #b244f5;
-  /* Cyber purple accent */
+  /* Light Theme Palette: Blue & Red (+ Orange reserved exclusively for Request Access) */
+  --primary: #2563eb;
+  --primary-bright: #1d4ed8;
+  --primary-light: #0284c7;
+  --danger: #dc2626;
+  --warning: #dc2626;
+  --success: #2563eb;
+  --purple: #1d4ed8;
+  --request-orange: #ea580c;
 
   /* Text */
-  --text-primary: #1a202c;
-  /* Slightly green-tinted white */
-  --text-secondary: #4a5568;
-  --text-muted: rgba(0, 0, 0, 0.4);
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
 
   /* Layout */
   --sidebar-width: 260px;
@@ -44,6 +37,29 @@
   --ease-out: cubic-bezier(0.0, 0.0, 0.2, 1);
   --ease: cubic-bezier(0.4, 0.0, 0.2, 1);
   --duration: 0.3s;
+}
+
+/* --- DARK THEME (CLASSIC CYBER GREEN TEXT) --- */
+[data-theme="dark"] {
+  --bg-dark: #050a0e;
+  --bg-section: #0b1220;
+  --bg-sidebar: #090f1a;
+  --bg-card: #0f172a;
+  --card-border: rgba(0, 255, 65, 0.2);
+
+  --primary: #00d4aa;
+  --primary-bright: #00ff41;
+  --primary-light: #10b981;
+  --danger: #ff3366;
+  --warning: #ff3366;
+  --success: #00ff88;
+  --purple: #10b981;
+  --request-orange: #f97316;
+
+  --text-primary: #22c55e;
+  --text-secondary: #4ade80;
+  --text-muted: #86efac;
+  color-scheme: dark;
 }
 
 /* ============================================================
@@ -229,8 +245,6 @@ body {
   letter-spacing: 4px;
   text-transform: uppercase;
   color: var(--primary-bright);
-  animation: matrix-flicker 8s infinite;
-  text-shadow: 0 0 10px rgba(0, 255, 65, 0.5);
 }
 
 .sidebar-nav {
@@ -263,14 +277,14 @@ body {
   top: 0;
   width: 0;
   height: 100%;
-  background: rgba(0, 255, 65, 0.05);
+  background: rgba(37, 99, 235, 0.06);
   transition: width 0.3s var(--ease-out);
   z-index: -1;
 }
 
 .nav-item:hover {
   color: var(--primary-bright);
-  border-left-color: rgba(0, 255, 65, 0.4);
+  border-left-color: var(--primary);
 }
 
 .nav-item:hover::before {
@@ -280,9 +294,8 @@ body {
 .nav-item.active {
   color: var(--primary-bright);
   border-left-color: var(--primary-bright);
-  background: rgba(0, 255, 65, 0.07);
+  background: rgba(37, 99, 235, 0.09);
   font-weight: 700;
-  text-shadow: 0 0 8px rgba(0, 255, 65, 0.4);
 }
 
 .sidebar-footer {
@@ -311,7 +324,7 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--bg-sidebar);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--card-border);
   position: sticky;
@@ -323,9 +336,10 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
-  background: rgba(0, 255, 65, 0.03);
+  background: var(--bg-dark);
   border: 1px solid var(--card-border);
   padding: 0 14px;
+  border-radius: 6px;
   transition: border-color var(--duration) var(--ease);
 }
 
@@ -360,10 +374,10 @@ body {
   font-weight: 700;
   letter-spacing: 2px;
   text-transform: uppercase;
-  color: var(--success);
-  border: 1px solid rgba(0, 255, 136, 0.3);
+  color: var(--primary-bright);
+  border: 1px solid var(--card-border);
   padding: 4px 10px;
-  animation: neon-pulse 3s infinite;
+  border-radius: 4px;
 }
 
 .avatar {
@@ -417,9 +431,9 @@ body {
 }
 
 .card:hover {
-  border-color: rgba(0, 212, 170, 0.3);
+  border-color: var(--primary);
   transform: translateY(-2px);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6), 0 0 20px rgba(0, 212, 170, 0.05);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
 }
 
 .card:hover::before {
@@ -427,9 +441,9 @@ body {
 }
 
 .glass-effect {
-  background: rgba(255, 255, 255, 0.7) !important;
+  background: var(--bg-card) !important;
   backdrop-filter: blur(10px);
-  border: 1px solid rgba(0, 255, 65, 0.1) !important;
+  border: 1px solid var(--card-border) !important;
 }
 
 /* Section label */
@@ -891,24 +905,24 @@ body {
 }
 
 .log-table thead tr {
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--bg-section);
   border-bottom: 1px solid var(--card-border);
 }
 
 .log-table th {
   padding: 12px 16px;
   text-align: left;
-  font-size: 0.62rem;
+  font-size: 0.68rem;
   font-weight: 700;
-  letter-spacing: 2px;
+  letter-spacing: 1.5px;
   text-transform: uppercase;
-  color: rgba(0, 255, 65, 0.4);
+  color: var(--primary-bright);
 }
 
 .log-table td {
   padding: 12px 16px;
-  border-bottom: 1px solid rgba(0, 255, 65, 0.05);
-  color: var(--text-secondary);
+  border-bottom: 1px solid var(--card-border);
+  color: var(--text-primary);
 }
 
 .log-table tbody tr {
@@ -916,7 +930,7 @@ body {
 }
 
 .log-table tbody tr:hover {
-  background: rgba(0, 255, 65, 0.04);
+  background: var(--bg-dark);
 }
 
 .log-table tbody tr:hover td {
@@ -924,41 +938,42 @@ body {
 }
 
 .danger-row {
-  background: rgba(255, 51, 102, 0.06) !important;
+  background: rgba(220, 38, 38, 0.06) !important;
 }
 
 .mono {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.73rem;
-  color: rgba(0, 245, 255, 0.6);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
 }
 
 .badge {
   display: inline-block;
   padding: 2px 8px;
-  font-size: 0.6rem;
+  font-size: 0.65rem;
   font-weight: 700;
-  letter-spacing: 2px;
+  letter-spacing: 1.2px;
   text-transform: uppercase;
   font-family: 'JetBrains Mono', monospace;
+  border-radius: 4px;
 }
 
 .badge.critical {
-  background: rgba(255, 51, 102, 0.15);
-  color: #ff3366;
-  border: 1px solid rgba(255, 51, 102, 0.3);
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--danger);
+  border: 1px solid rgba(220, 38, 38, 0.35);
 }
 
 .badge.high {
-  background: rgba(255, 204, 0, 0.12);
-  color: #ffcc00;
-  border: 1px solid rgba(255, 204, 0, 0.3);
+  background: rgba(220, 38, 38, 0.08);
+  color: var(--danger);
+  border: 1px solid rgba(220, 38, 38, 0.25);
 }
 
 .badge.medium {
-  background: rgba(0, 245, 255, 0.1);
-  color: #00f5ff;
-  border: 1px solid rgba(0, 245, 255, 0.25);
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--primary-bright);
+  border: 1px solid rgba(37, 99, 235, 0.3);
 }
 
 /* ============================================================
@@ -1036,28 +1051,29 @@ body {
 
 .honey-item {
   padding: 10px 14px;
-  margin-bottom: 1px;
+  margin-bottom: 4px;
   font-size: 0.78rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: rgba(0, 0, 0, 0.3);
+  background: var(--bg-section);
+  border-radius: 4px;
   font-family: 'JetBrains Mono', monospace;
   transition: background var(--duration) var(--ease);
 }
 
 .honey-item:hover {
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--bg-dark);
 }
 
 .honey-item.alert {
-  border-left: 2px solid var(--danger);
+  border-left: 3px solid var(--danger);
   color: var(--danger);
 }
 
 .honey-item.secure {
-  border-left: 2px solid var(--success);
-  color: var(--success);
+  border-left: 3px solid var(--primary);
+  color: var(--primary-bright);
 }
 
 .subtext {
@@ -1313,11 +1329,12 @@ body {
   align-items: center;
   gap: 12px;
   padding: 10px 16px;
-  background: rgba(0, 0, 0, 0.4);
+  background: var(--bg-section);
   border: 1px solid var(--card-border);
   font-family: 'JetBrains Mono', monospace;
   font-size: 0.72rem;
-  color: var(--text-muted);
+  color: var(--text-primary);
+  border-radius: 6px;
 }
 
 .enc-status-bar .status-dot {
@@ -1346,7 +1363,7 @@ body {
 }
 
 .enc-file-list {
-  background: #f8fafc;
+  background: var(--bg-card);
   padding: 0;
   overflow: hidden;
   max-height: 380px;
@@ -1365,12 +1382,12 @@ body {
   padding: 14px 18px;
   border-bottom: 1px solid var(--card-border);
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.62rem;
+  font-size: 0.65rem;
   font-weight: 700;
-  letter-spacing: 3px;
+  letter-spacing: 2px;
   text-transform: uppercase;
-  color: var(--primary);
-  background: rgba(0, 0, 0, 0.4);
+  color: var(--primary-bright);
+  background: var(--bg-section);
 }
 
 .enc-file-item {
@@ -1432,7 +1449,8 @@ body {
 
 /* Encryption console log */
 .enc-console {
-  background: #010304;
+  background: #0b1220;
+  color: #e2e8f0;
   padding: 0;
   overflow: hidden;
   display: flex;
@@ -1443,12 +1461,12 @@ body {
   padding: 14px 18px;
   border-bottom: 1px solid var(--card-border);
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.62rem;
+  font-size: 0.65rem;
   font-weight: 700;
-  letter-spacing: 3px;
+  letter-spacing: 2px;
   text-transform: uppercase;
-  color: var(--primary);
-  background: rgba(0, 0, 0, 0.4);
+  color: #38bdf8;
+  background: #0f172a;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1478,24 +1496,29 @@ body {
 }
 
 .enc-log-line .ts {
-  color: rgba(0, 245, 255, 0.4);
+  color: #94a3b8;
   white-space: nowrap;
 }
 
 .enc-log-line .msg {
-  color: rgba(0, 255, 65, 0.7);
+  color: #e2e8f0;
 }
 
 .enc-log-line.warn .msg {
-  color: var(--warning);
+  color: #93c5fd;
 }
 
 .enc-log-line.error .msg {
-  color: var(--danger);
+  color: #f87171;
 }
 
 .enc-log-line.ok .msg {
-  color: var(--success);
+  color: #60a5fa;
+}
+
+[data-theme="dark"] .enc-log-line .msg,
+[data-theme="dark"] .enc-log-line.ok .msg {
+  color: #22c55e;
 }
 
 /* Threshold progress bar */
@@ -1544,14 +1567,15 @@ body {
 
 .decrypt-key-input {
   flex: 1;
-  background: #f8fafc;
+  background: var(--bg-dark);
   border: 1px solid var(--card-border);
-  color: var(--primary-bright);
+  color: var(--text-primary);
   padding: 12px 16px;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.82rem;
-  letter-spacing: 2px;
+  font-size: 0.85rem;
+  letter-spacing: 1.5px;
   outline: none;
+  border-radius: 4px;
   transition: border-color var(--duration), box-shadow var(--duration);
 }
 
@@ -1569,14 +1593,15 @@ body {
    LOGIN — MULTI-STEP CYBER
    ============================================================ */
 .login-overlay {
-  height: 100vh;
+  min-height: 100vh;
   width: 100vw;
   display: flex;
   justify-content: center;
   align-items: center;
-  background: #000;
+  background: var(--bg-dark);
   position: relative;
-  overflow: hidden;
+  overflow: auto;
+  padding: 20px;
 }
 
 .login-overlay::before {
@@ -1587,8 +1612,8 @@ body {
   top: -50%;
   left: -50%;
   background-image:
-    linear-gradient(rgba(0, 255, 65, 0.04) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(0, 255, 65, 0.04) 1px, transparent 1px);
+    linear-gradient(rgba(37, 99, 235, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(37, 99, 235, 0.05) 1px, transparent 1px);
   background-size: 50px 50px;
   transform: perspective(600px) rotateX(55deg);
   animation: grid-pan 16s linear infinite;
@@ -1600,40 +1625,38 @@ body {
   position: absolute;
   width: 500px;
   height: 500px;
-  background: radial-gradient(circle, rgba(0, 212, 170, 0.08) 0%, transparent 70%);
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.08) 0%, transparent 70%);
   border-radius: 50%;
   z-index: 1;
-  animation: neon-pulse 5s ease-in-out infinite;
 }
 
 .login-card {
   position: relative;
   z-index: 10;
-  background: rgba(255, 255, 255, 0.95);
+  background: var(--bg-card);
   backdrop-filter: blur(20px);
-  padding: 48px 44px;
+  padding: 40px 38px;
   width: 100%;
   max-width: 460px;
   text-align: center;
-  border: 1px solid rgba(0, 255, 65, 0.2);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
   animation: slideUp 0.6s var(--ease-out) both;
-  box-shadow: 0 0 60px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(0, 255, 65, 0.05);
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.12);
 }
 
 .login-header {
-  margin-bottom: 32px;
+  margin-bottom: 28px;
 }
 
 .login-header h2 {
   color: var(--primary-bright);
   font-size: 1.4rem;
   font-weight: 900;
-  letter-spacing: 6px;
+  letter-spacing: 5px;
   text-transform: uppercase;
-  margin: 18px 0 8px;
+  margin: 16px 0 8px;
   font-family: 'JetBrains Mono', monospace;
-  text-shadow: 0 0 16px rgba(0, 255, 65, 0.5);
-  animation: matrix-flicker 6s infinite;
 }
 
 .login-header p {
@@ -1681,9 +1704,10 @@ body {
 .input-group {
   display: flex;
   align-items: center;
-  background: rgba(0, 255, 65, 0.02);
-  border: 1px solid rgba(0, 255, 65, 0.12);
-  padding: 14px 16px;
+  background: var(--bg-dark);
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  padding: 12px 14px;
   margin-bottom: 12px;
   gap: 12px;
   color: var(--text-muted);
@@ -1692,45 +1716,44 @@ body {
 
 .input-group:focus-within {
   border-color: var(--primary);
-  background: rgba(0, 255, 65, 0.04);
-  box-shadow: 0 0 10px rgba(0, 212, 170, 0.1);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
   color: var(--primary);
 }
 
 .input-group input {
   background: transparent;
   border: none;
-  color: var(--primary-bright);
+  color: var(--text-primary);
   outline: none;
   width: 100%;
   font-size: 0.88rem;
   font-family: 'JetBrains Mono', monospace;
-  letter-spacing: 1px;
+  letter-spacing: 0.5px;
 }
 
 .input-group input::placeholder {
   color: var(--text-muted);
-  font-size: 0.75rem;
-  letter-spacing: 1px;
+  font-size: 0.78rem;
 }
 
 .login-btn {
   width: 100%;
-  padding: 15px;
-  background: transparent;
-  color: var(--primary-bright);
-  border: 1px solid var(--primary-bright);
+  padding: 14px;
+  background: var(--primary);
+  color: #ffffff;
+  border: 1px solid var(--primary);
+  border-radius: 6px;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.72rem;
+  font-size: 0.76rem;
   font-weight: 700;
-  letter-spacing: 3px;
+  letter-spacing: 2px;
   text-transform: uppercase;
   cursor: pointer;
   margin-top: 14px;
   position: relative;
   z-index: 1;
   overflow: hidden;
-  transition: color var(--duration), box-shadow var(--duration);
+  transition: background var(--duration), color var(--duration), box-shadow var(--duration);
 }
 
 .login-btn::before {
@@ -1751,8 +1774,8 @@ body {
 }
 
 .login-btn:hover {
-  color: #1a202c;
-  box-shadow: 0 0 20px rgba(0, 255, 65, 0.5);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.3);
 }
 
 .login-btn:hover::before {

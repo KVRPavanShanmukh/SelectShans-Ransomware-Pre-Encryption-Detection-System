@@ -8,8 +8,13 @@
 }
 
 ::selection {
-  background-color: red;
-  color: white;
+  background-color: #2563eb;
+  color: #ffffff;
+}
+
+[data-theme="dark"] ::selection {
+  background-color: #10b981;
+  color: #050a0e;
 }
 
 :root {
@@ -17,8 +22,8 @@
   line-height: 1.5;
   font-weight: 400;
   color-scheme: light;
-  color: #1a202c;
-  background-color: #f0f4f8;
+  color: #0f172a;
+  background-color: #f1f5f9;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;

@@ -18,43 +18,43 @@ const getVerdictBadge = (verdict) => {
     case 'MALICIOUS':
       return {
         label: 'MALICIOUS',
-        color: '#ef4444',
-        bg: 'rgba(239, 68, 68, 0.15)',
-        border: 'rgba(239, 68, 68, 0.4)',
-        icon: <ShieldAlert size={14} color="#ef4444" />
+        color: 'var(--danger)',
+        bg: 'rgba(220, 38, 38, 0.12)',
+        border: 'rgba(220, 38, 38, 0.45)',
+        icon: <ShieldAlert size={14} color="var(--danger)" />
       };
     case 'SUSPICIOUS':
       return {
         label: 'SUSPICIOUS',
-        color: '#f59e0b',
-        bg: 'rgba(245, 158, 11, 0.15)',
-        border: 'rgba(245, 158, 11, 0.4)',
-        icon: <AlertTriangle size={14} color="#f59e0b" />
+        color: 'var(--danger)',
+        bg: 'rgba(220, 38, 38, 0.08)',
+        border: 'rgba(220, 38, 38, 0.35)',
+        icon: <AlertTriangle size={14} color="var(--danger)" />
       };
     case 'CLEAN':
       return {
         label: 'CLEAN',
-        color: '#10b981',
-        bg: 'rgba(16, 185, 129, 0.15)',
-        border: 'rgba(16, 185, 129, 0.4)',
-        icon: <ShieldCheck size={14} color="#10b981" />
+        color: 'var(--primary-bright)',
+        bg: 'rgba(37, 99, 235, 0.1)',
+        border: 'rgba(37, 99, 235, 0.35)',
+        icon: <ShieldCheck size={14} color="var(--primary-bright)" />
       };
     case 'UNKNOWN':
       return {
         label: 'UNKNOWN',
-        color: '#94a3b8',
-        bg: 'rgba(148, 163, 184, 0.15)',
-        border: 'rgba(148, 163, 184, 0.4)',
-        icon: <HelpCircle size={14} color="#94a3b8" />
+        color: 'var(--text-secondary)',
+        bg: 'var(--bg-section)',
+        border: 'var(--card-border)',
+        icon: <HelpCircle size={14} color="var(--text-secondary)" />
       };
     case 'ERROR':
     default:
       return {
         label: 'ERROR',
-        color: '#e11d48',
-        bg: 'rgba(225, 29, 72, 0.15)',
-        border: 'rgba(225, 29, 72, 0.4)',
-        icon: <AlertCircle size={14} color="#e11d48" />
+        color: 'var(--danger)',
+        bg: 'rgba(220, 38, 38, 0.12)',
+        border: 'rgba(220, 38, 38, 0.45)',
+        icon: <AlertCircle size={14} color="var(--danger)" />
       };
   }
 };
@@ -410,26 +410,26 @@ const FileUploader = ({ jwtToken, onLogsUploaded }) => {
           gap: 10,
         }}>
           <div className="card" style={{ padding: '12px 16px', textAlign: 'center' }}>
-            <span style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 1 }}>Total Queued</span>
-            <div style={{ fontSize: '1.3rem', fontWeight: 800, marginTop: 4, color: '#f8fafc' }}>{totalCount}</div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: 1 }}>Total Queued</span>
+            <div style={{ fontSize: '1.3rem', fontWeight: 800, marginTop: 4, color: 'var(--text-primary)' }}>{totalCount}</div>
           </div>
           <div className="card" style={{ padding: '12px 16px', textAlign: 'center' }}>
-            <span style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 1 }}>Completed</span>
-            <div style={{ fontSize: '1.3rem', fontWeight: 800, marginTop: 4, color: '#10b981' }}>{completedCount}</div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: 1 }}>Completed</span>
+            <div style={{ fontSize: '1.3rem', fontWeight: 800, marginTop: 4, color: 'var(--primary-bright)' }}>{completedCount}</div>
           </div>
           <div className="card" style={{ padding: '12px 16px', textAlign: 'center' }}>
-            <span style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 1 }}>Threats Found</span>
-            <div style={{ fontSize: '1.3rem', fontWeight: 800, marginTop: 4, color: maliciousCount > 0 ? '#ef4444' : suspiciousCount > 0 ? '#f59e0b' : '#64748b' }}>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: 1 }}>Threats Found</span>
+            <div style={{ fontSize: '1.3rem', fontWeight: 800, marginTop: 4, color: (maliciousCount + suspiciousCount) > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
               {maliciousCount + suspiciousCount}
             </div>
           </div>
           <div className="card" style={{ padding: '12px 16px', textAlign: 'center' }}>
-            <span style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 1 }}>Failed / Errors</span>
-            <div style={{ fontSize: '1.3rem', fontWeight: 800, marginTop: 4, color: failedCount > 0 ? '#e11d48' : '#64748b' }}>{failedCount}</div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: 1 }}>Failed / Errors</span>
+            <div style={{ fontSize: '1.3rem', fontWeight: 800, marginTop: 4, color: failedCount > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>{failedCount}</div>
           </div>
           <div className="card" style={{ padding: '12px 16px', textAlign: 'center' }}>
-            <span style={{ fontSize: '0.7rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 1 }}>Awaiting Scan</span>
-            <div style={{ fontSize: '1.3rem', fontWeight: 800, marginTop: 4, color: '#007CC3' }}>{waitingCount}</div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: 1 }}>Awaiting Scan</span>
+            <div style={{ fontSize: '1.3rem', fontWeight: 800, marginTop: 4, color: 'var(--primary)' }}>{waitingCount}</div>
           </div>
         </div>
       )}
@@ -477,27 +477,27 @@ const FileUploader = ({ jwtToken, onLogsUploaded }) => {
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       padding: '8px 12px',
-                      background: isItemActive ? 'rgba(0, 124, 195, 0.12)' : 'rgba(0,0,0,0.25)',
-                      border: isItemActive ? '1px solid #007CC3' : '1px solid rgba(255,255,255,0.05)',
+                      background: isItemActive ? 'rgba(37, 99, 235, 0.1)' : 'var(--bg-dark)',
+                      border: isItemActive ? '1px solid var(--primary)' : '1px solid var(--card-border)',
                       borderRadius: 4,
                       cursor: 'pointer',
                       transition: 'all 0.15s ease'
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                      <FileCode size={16} color={isItemActive ? '#007CC3' : '#64748b'} style={{ flexShrink: 0 }} />
+                      <FileCode size={16} color={isItemActive ? 'var(--primary)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
                       <div style={{ minWidth: 0 }}>
                         <div style={{
                           fontSize: '0.82rem',
-                          fontWeight: isItemActive ? 600 : 400,
-                          color: '#f8fafc',
+                          fontWeight: isItemActive ? 700 : 500,
+                          color: 'var(--text-primary)',
                           whiteSpace: 'nowrap',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis'
                         }}>
                           {item.relativePath || item.file.name}
                         </div>
-                        <div style={{ fontSize: '0.7rem', color: '#64748b' }}>
+                        <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
                           {formatBytes(item.file.size)}
                         </div>
                       </div>
@@ -586,8 +586,13 @@ const FileUploader = ({ jwtToken, onLogsUploaded }) => {
                           Verdict: {activeResult.verdict}
                         </span>
                       </div>
-                      <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginTop: 4 }}>
-                        Target: <strong style={{ color: '#f8fafc' }}>{activeResult.relative_path || activeResult.filename}</strong>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 4 }}>
+                        Target: <strong style={{ color: 'var(--text-primary)' }}>{activeResult.relative_path || activeResult.filename}</strong>
+                        {activeResult.scan_time_ms !== undefined && (
+                          <span style={{ marginLeft: 10, color: 'var(--primary-bright)', fontWeight: 600 }}>
+                            (Scanned in {activeResult.scan_time_ms} ms)
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -609,12 +614,12 @@ const FileUploader = ({ jwtToken, onLogsUploaded }) => {
                   {activeResult.risk_score !== null && activeResult.risk_score !== undefined ? (
                     <div style={{ marginTop: 20 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                        <span style={{ color: '#94a3b8', fontSize: '0.82rem' }}>Threat Anomaly Probability</span>
+                        <span style={{ color: 'var(--text-secondary)', fontSize: '0.82rem', fontWeight: 600 }}>Threat Anomaly Probability</span>
                         <span style={{ fontSize: '1.6rem', fontWeight: 800, color: getVerdictBadge(activeResult.verdict).color }}>
                           {activeResult.risk_score}%
                         </span>
                       </div>
-                      <div className="score-meter" style={{ height: 8, borderRadius: 4, background: 'rgba(255,255,255,0.06)' }}>
+                      <div className="score-meter" style={{ height: 8, borderRadius: 4, background: 'var(--bg-section)' }}>
                         <div 
                           className="score-fill" 
                           style={{ 
@@ -639,36 +644,36 @@ const FileUploader = ({ jwtToken, onLogsUploaded }) => {
                     gap: 12,
                     marginTop: 18,
                     padding: '14px 16px',
-                    background: 'rgba(0,0,0,0.25)',
+                    background: 'var(--bg-dark)',
                     borderRadius: 6,
-                    border: '1px solid rgba(255,255,255,0.05)',
+                    border: '1px solid var(--card-border)',
                     fontSize: '0.78rem'
                   }}>
                     <div>
-                      <span style={{ color: '#64748b' }}>Entropy Level:</span>
-                      <div style={{ color: '#f8fafc', fontWeight: 600, marginTop: 3, display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <Cpu size={13} color="#007CC3" /> 
+                      <span style={{ color: 'var(--text-secondary)' }}>Entropy Level:</span>
+                      <div style={{ color: 'var(--text-primary)', fontWeight: 700, marginTop: 3, display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <Cpu size={13} color="var(--primary)" /> 
                         {activeResult.entropy !== null && activeResult.entropy !== undefined ? `${activeResult.entropy} / 8.00` : 'N/A'}
                       </div>
                     </div>
                     <div>
-                      <span style={{ color: '#64748b' }}>Payload Size:</span>
-                      <div style={{ color: '#f8fafc', fontWeight: 600, marginTop: 3 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>Payload Size:</span>
+                      <div style={{ color: 'var(--text-primary)', fontWeight: 700, marginTop: 3 }}>
                         {formatBytes(activeResult.size)}
                       </div>
                     </div>
                     <div>
-                      <span style={{ color: '#64748b' }}>Relative Scope:</span>
-                      <div style={{ color: '#f8fafc', fontWeight: 600, marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>Relative Scope:</span>
+                      <div style={{ color: 'var(--text-primary)', fontWeight: 700, marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {activeResult.relative_path || activeResult.filename}
                       </div>
                     </div>
                     <div style={{ gridColumn: '1 / -1' }}>
-                      <span style={{ color: '#64748b' }}>SHA-256 Checksum:</span>
+                      <span style={{ color: 'var(--text-secondary)' }}>SHA-256 Checksum:</span>
                       <div style={{
-                        color: '#94a3b8',
+                        color: 'var(--text-primary)',
                         fontFamily: 'JetBrains Mono, monospace',
-                        fontSize: '0.72rem',
+                        fontSize: '0.74rem',
                         marginTop: 3,
                         wordBreak: 'break-all'
                       }}>
@@ -680,18 +685,17 @@ const FileUploader = ({ jwtToken, onLogsUploaded }) => {
 
                   {/* Detection Findings & Indicators */}
                   <div style={{ marginTop: 18 }}>
-                    <span style={{ fontSize: '0.8rem', color: '#cbd5e1', fontWeight: 600 }}>Findings &amp; Heuristic Indicators:</span>
+                    <span style={{ fontSize: '0.82rem', color: 'var(--text-primary)', fontWeight: 700 }}>Findings &amp; Heuristic Indicators:</span>
                     <ul style={{ 
                       paddingLeft: 20, 
                       marginTop: 8, 
-                      color: activeResult.verdict === 'MALICIOUS' ? '#fca5a5' : activeResult.verdict === 'SUSPICIOUS' ? '#fde68a' : '#94a3b8', 
-                      fontSize: '0.8rem', 
+                      color: activeResult.verdict === 'MALICIOUS' || activeResult.verdict === 'SUSPICIOUS' ? 'var(--danger)' : 'var(--text-primary)', 
+                      fontSize: '0.82rem', 
                       lineHeight: 1.8 
                     }}>
                       {activeResult.indicators && activeResult.indicators.length > 0 ? (
                         activeResult.indicators.map((ind, idx) => (
                           <li key={idx}>
-                            {activeResult.verdict === 'MALICIOUS' ? '🚨 ' : activeResult.verdict === 'SUSPICIOUS' ? '⚠ ' : '• '}
                             {ind}
                           </li>
                         ))
@@ -706,27 +710,27 @@ const FileUploader = ({ jwtToken, onLogsUploaded }) => {
                     marginTop: 20,
                     padding: '10px 14px',
                     borderRadius: 6,
-                    background: 'rgba(255, 255, 255, 0.03)',
-                    border: '1px solid rgba(255, 255, 255, 0.07)',
+                    background: 'var(--bg-dark)',
+                    border: '1px solid var(--card-border)',
                     fontSize: '0.76rem',
-                    color: '#94a3b8',
+                    color: 'var(--text-secondary)',
                     display: 'flex',
                     alignItems: 'center',
                     gap: 8
                   }}>
-                    <Lock size={14} color="#64748b" />
+                    <Lock size={14} color="var(--primary)" />
                     <span>
-                      <strong>Containment Status:</strong> Static sandbox analysis runs safely in isolation. Host system quarantine requires the host-level FolderGuard / WPF service agent.
+                      <strong>Containment Status:</strong> Static sandbox analysis runs in real time on the backend heuristic engine. Host containment is enforced by the endpoint FolderGuard agent.
                     </span>
                   </div>
                 </div>
               ) : (
-                <div style={{ textAlign: 'center', padding: '24px 10px', color: '#64748b' }}>
+                <div style={{ textAlign: 'center', padding: '24px 10px', color: 'var(--text-secondary)' }}>
                   <p style={{ margin: 0, fontSize: '0.85rem' }}>
-                    Selected file: <strong style={{ color: '#cbd5e1' }}>{activeItem.relativePath || activeItem.file.name}</strong> ({formatBytes(activeItem.file.size)})
+                    Selected file: <strong style={{ color: 'var(--text-primary)' }}>{activeItem.relativePath || activeItem.file.name}</strong> ({formatBytes(activeItem.file.size)})
                   </p>
                   <p style={{ margin: '8px 0 0 0', fontSize: '0.75rem' }}>
-                    Click <strong>"Start Deep Scan"</strong> above to execute static analysis and view threat intelligence.
+                    Click <strong>"Start Deep Scan"</strong> above to execute real-time static analysis and view threat intelligence.
                   </p>
                 </div>
               )}

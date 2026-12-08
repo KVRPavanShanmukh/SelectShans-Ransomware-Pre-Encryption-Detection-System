@@ -129,15 +129,15 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
 
                 {/* EXPORT OPTIONS CARD */}
-                <div className="card" style={{ background: 'rgba(15, 23, 42, 0.95)', border: '1px solid rgba(0, 124, 195, 0.3)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20, paddingBottom: 14, borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                <div className="card" style={{ background: 'var(--bg-card)', border: '1px solid var(--card-border)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20, paddingBottom: 14, borderBottom: '1px solid var(--card-border)' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                             <button
                                 onClick={onBack}
                                 style={{
                                     background: 'none',
                                     border: 'none',
-                                    color: '#007CC3',
+                                    color: 'var(--primary)',
                                     cursor: 'pointer',
                                     padding: 0,
                                     display: 'flex',
@@ -146,7 +146,7 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
                             >
                                 <ArrowLeft size={22} />
                             </button>
-                            <h2 style={{ fontSize: '1.2rem', color: '#f8fafc', margin: 0, fontFamily: 'JetBrains Mono, monospace' }}>
+                            <h2 style={{ fontSize: '1.2rem', color: 'var(--text-primary)', margin: 0, fontFamily: 'JetBrains Mono, monospace' }}>
                                 SOC Audit Logs Export
                             </h2>
                         </div>
@@ -172,7 +172,7 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
                         </button>
                     </div>
 
-                    <p style={{ color: '#94a3b8', fontSize: '0.85rem', marginBottom: 20, lineHeight: 1.5 }}>
+                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: 20, lineHeight: 1.5 }}>
                         Select your preferred export format to generate a readable, complete audit record containing exact <strong>Date</strong>, <strong>Time</strong>, <strong>Place/IP Location</strong>, and <strong>Action Details</strong>.
                     </p>
 
@@ -183,8 +183,8 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
                         <div
                             onClick={() => setExportFormat('pdf')}
                             style={{
-                                background: exportFormat === 'pdf' ? 'rgba(0, 124, 195, 0.2)' : 'rgba(15, 23, 42, 0.6)',
-                                border: exportFormat === 'pdf' ? '2px solid #007CC3' : '1px solid #334155',
+                                background: exportFormat === 'pdf' ? 'rgba(37, 99, 235, 0.12)' : 'var(--bg-dark)',
+                                border: exportFormat === 'pdf' ? '2px solid var(--primary)' : '1px solid var(--card-border)',
                                 borderRadius: 8,
                                 padding: 18,
                                 cursor: 'pointer',
@@ -192,15 +192,14 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
                                 alignItems: 'center',
                                 gap: 14,
                                 transition: 'all 0.2s ease',
-                                boxShadow: exportFormat === 'pdf' ? '0 0 15px rgba(0, 124, 195, 0.2)' : 'none'
                             }}
                         >
-                            <div style={{ width: 42, height: 42, borderRadius: 8, background: 'rgba(0, 124, 195, 0.2)', color: '#007CC3', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <div style={{ width: 42, height: 42, borderRadius: 8, background: 'rgba(37, 99, 235, 0.15)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                 <FileText size={24} />
                             </div>
                             <div>
-                                <h4 style={{ margin: 0, color: '#f8fafc', fontSize: '0.95rem', fontFamily: 'JetBrains Mono, monospace' }}>PDF Document (.pdf)</h4>
-                                <p style={{ margin: '4px 0 0 0', color: '#94a3b8', fontSize: '0.78rem' }}>Formatted document report with metadata & event tables.</p>
+                                <h4 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '0.95rem', fontFamily: 'JetBrains Mono, monospace' }}>PDF Document (.pdf)</h4>
+                                <p style={{ margin: '4px 0 0 0', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>Formatted document report with metadata &amp; event tables.</p>
                             </div>
                         </div>
 
@@ -208,8 +207,8 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
                         <div
                             onClick={() => setExportFormat('txt')}
                             style={{
-                                background: exportFormat === 'txt' ? 'rgba(0, 255, 65, 0.15)' : 'rgba(15, 23, 42, 0.6)',
-                                border: exportFormat === 'txt' ? '2px solid #00FF41' : '1px solid #334155',
+                                background: exportFormat === 'txt' ? 'rgba(37, 99, 235, 0.12)' : 'var(--bg-dark)',
+                                border: exportFormat === 'txt' ? '2px solid var(--primary)' : '1px solid var(--card-border)',
                                 borderRadius: 8,
                                 padding: 18,
                                 cursor: 'pointer',
@@ -217,15 +216,14 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
                                 alignItems: 'center',
                                 gap: 14,
                                 transition: 'all 0.2s ease',
-                                boxShadow: exportFormat === 'txt' ? '0 0 15px rgba(0, 255, 65, 0.15)' : 'none'
                             }}
                         >
-                            <div style={{ width: 42, height: 42, borderRadius: 8, background: 'rgba(0, 255, 65, 0.2)', color: '#00FF41', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <div style={{ width: 42, height: 42, borderRadius: 8, background: 'rgba(37, 99, 235, 0.15)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                 <File size={24} />
                             </div>
                             <div>
-                                <h4 style={{ margin: 0, color: '#f8fafc', fontSize: '0.95rem', fontFamily: 'JetBrains Mono, monospace' }}>Plain Text (.txt)</h4>
-                                <p style={{ margin: '4px 0 0 0', color: '#94a3b8', fontSize: '0.78rem' }}>Structured plain text log file with date/time stamps.</p>
+                                <h4 style={{ margin: 0, color: 'var(--text-primary)', fontSize: '0.95rem', fontFamily: 'JetBrains Mono, monospace' }}>Plain Text (.txt)</h4>
+                                <p style={{ margin: '4px 0 0 0', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>Structured plain text log file with date/time stamps.</p>
                             </div>
                         </div>
 
@@ -237,8 +235,8 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
                         disabled={downloading}
                         style={{
                             width: '100%',
-                            background: exportFormat === 'pdf' ? '#007CC3' : '#00FF41',
-                            color: exportFormat === 'pdf' ? '#ffffff' : '#000000',
+                            background: 'var(--primary)',
+                            color: '#ffffff',
                             border: 'none',
                             padding: '14px',
                             borderRadius: 6,
@@ -261,20 +259,20 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
                 </div>
 
                 {/* LIVE AUDIT LOG PREVIEW TABLE */}
-                <div className="card" style={{ background: 'rgba(15, 23, 42, 0.95)', border: '1px solid rgba(0, 124, 195, 0.3)' }}>
-                    <h3 style={{ margin: '0 0 16px 0', fontSize: '1rem', color: '#f8fafc', fontFamily: 'JetBrains Mono, monospace', display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <Activity size={18} style={{ color: '#007CC3' }} /> Live Audit Log Inspection ({logs.length} events)
+                <div className="card" style={{ background: 'var(--bg-card)', border: '1px solid var(--card-border)' }}>
+                    <h3 style={{ margin: '0 0 16px 0', fontSize: '1rem', color: 'var(--text-primary)', fontFamily: 'JetBrains Mono, monospace', display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <Activity size={18} color="var(--primary)" /> Live Audit Log Inspection ({logs.length} events)
                     </h3>
 
                     {loadingLogs ? (
-                        <p style={{ color: '#64748b', textAlign: 'center', padding: '30px' }}>Loading live audit logs...</p>
+                        <p style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '30px' }}>Loading live audit logs...</p>
                     ) : logs.length === 0 ? (
-                        <p style={{ color: '#64748b', textAlign: 'center', padding: '30px' }}>No audit log records found.</p>
+                        <p style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '30px' }}>No audit log records found.</p>
                     ) : (
                         <div style={{ overflowX: 'auto' }}>
                             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', fontFamily: 'JetBrains Mono, monospace' }}>
                                 <thead>
-                                    <tr style={{ background: '#0f172a', color: '#007CC3', textAlign: 'left', borderBottom: '1px solid #334155' }}>
+                                    <tr style={{ background: 'var(--bg-section)', color: 'var(--primary-bright)', textAlign: 'left', borderBottom: '1px solid var(--card-border)' }}>
                                         <th style={{ padding: '10px 12px' }}>Date</th>
                                         <th style={{ padding: '10px 12px' }}>Time</th>
                                         <th style={{ padding: '10px 12px' }}>Place / IP Location</th>
@@ -287,12 +285,12 @@ const AuditLog = ({ userId, apiBase = '', onBack }) => {
                                         const ts = formatTimestamp(log.timestamp);
                                         const placeStr = (!log.ip_address || log.ip_address === '127.0.0.1') ? '127.0.0.1 (Local SOC Station)' : `${log.ip_address} (Remote Node)`;
                                         return (
-                                            <tr key={log.id || i} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', background: i % 2 === 0 ? 'transparent' : 'rgba(15, 23, 42, 0.4)' }}>
-                                                <td style={{ padding: '8px 12px', color: '#94a3b8' }}>{ts.date}</td>
-                                                <td style={{ padding: '8px 12px', color: '#00FF41' }}>{ts.time}</td>
-                                                <td style={{ padding: '8px 12px', color: '#cbd5e1' }}>{placeStr}</td>
-                                                <td style={{ padding: '8px 12px', color: '#38bdf8', fontWeight: 600 }}>{log.action}</td>
-                                                <td style={{ padding: '8px 12px', color: '#e2e8f0' }}>{log.description || 'N/A'}</td>
+                                            <tr key={log.id || i} style={{ borderBottom: '1px solid var(--card-border)', background: i % 2 === 0 ? 'transparent' : 'var(--bg-dark)' }}>
+                                                <td style={{ padding: '8px 12px', color: 'var(--text-secondary)' }}>{ts.date}</td>
+                                                <td style={{ padding: '8px 12px', color: 'var(--primary-bright)' }}>{ts.time}</td>
+                                                <td style={{ padding: '8px 12px', color: 'var(--text-primary)' }}>{placeStr}</td>
+                                                <td style={{ padding: '8px 12px', color: 'var(--primary)', fontWeight: 700 }}>{log.action}</td>
+                                                <td style={{ padding: '8px 12px', color: 'var(--text-primary)' }}>{log.description || 'N/A'}</td>
                                             </tr>
                                         );
                                     })}

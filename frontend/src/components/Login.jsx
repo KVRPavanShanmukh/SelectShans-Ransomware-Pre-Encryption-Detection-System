@@ -221,14 +221,14 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
             <p style={{ marginBottom: 5 }}>
               Enter the OTP and PSK sent to your email.
             </p>
-            <p style={{ marginBottom: 15, fontSize: '13px', color: '#00ffcc', fontWeight: 'bold' }}>
+            <p style={{ marginBottom: 15, fontSize: '13px', color: 'var(--primary-bright)', fontWeight: 'bold' }}>
               Keep your mail ready for the OTP (Expires in 3 mins).
             </p>
             {devNotice && (
               <div style={{
-                background: 'rgba(0, 255, 204, 0.1)',
-                border: '1px solid rgba(0, 255, 204, 0.4)',
-                color: '#00ffcc',
+                background: 'rgba(37, 99, 235, 0.1)',
+                border: '1px solid var(--primary)',
+                color: 'var(--primary-bright)',
                 padding: '8px 12px',
                 borderRadius: 4,
                 marginBottom: 14,
@@ -303,7 +303,7 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
             mode="mandatory"
             resetToken={resetToken}
             resetReason={resetReason}
-            accentColor="#00d4aa"
+            accentColor="var(--primary)"
             onSuccess={(data) => {
               const assignedRole = data.role || 'user';
               sessionStorage.setItem("detector_token", data.detector_token || "");
@@ -324,7 +324,7 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
           <PasswordResetFlow
             mode="forgot"
             initialIdentifier={creds.username}
-            accentColor="#00d4aa"
+            accentColor="var(--primary)"
             onSuccess={() => {
               setInfoBanner('Password reset successful. Please log in with your new password.');
               setStep(0);
@@ -346,7 +346,7 @@ const Login = ({ onLogin, onSwitchToSignup, onSwitchToAdmin }) => {
         <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', marginTop: 15, paddingTop: 15, textAlign: 'center' }}>
           <button 
             type="button" 
-            style={{ background: 'transparent', border: '1px solid var(--primary)', color: 'var(--primary)', padding: '6px 12px', borderRadius: 4, cursor: 'pointer', fontSize: '0.8rem' }}
+            style={{ background: 'transparent', border: '1px solid var(--primary)', color: 'var(--primary-bright)', padding: '6px 12px', borderRadius: 4, cursor: 'pointer', fontSize: '0.8rem', fontWeight: 700 }}
             onClick={onSwitchToAdmin}
           >
             Admin Login

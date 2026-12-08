@@ -1,19 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { ShieldAlert, RefreshCw, Mail, Activity, Folder, CheckCircle, AlertTriangle, Cpu } from 'lucide-react';
+import { RefreshCw, Mail, Activity, Folder, CheckCircle } from 'lucide-react';
 
 const HostActivityList = ({ userId, apiBase = '' }) => {
   const [activities, setActivities] = useState([]);
   const [loading, setLoading] = useState(true);
   const [detectorActive, setDetectorActive] = useState(false);
 
+  const getToken = () => sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
+
   const fetchActivities = async () => {
     try {
       const storedUserId = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId || '';
-      const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
-      const headers = {};
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
+      const token = getToken();
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
       const response = await fetch(`${apiBase}/api/detector/activities?user_id=${storedUserId}`, { headers });
       if (response.ok) {
         const data = await response.json();
@@ -29,12 +28,12 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
   const checkStatus = async () => {
     try {
       const storedUserId = sessionStorage.getItem('userId') || localStorage.getItem('userId') || userId || '';
-      const token = sessionStorage.getItem('jwtToken') || localStorage.getItem('jwtToken');
-      const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+      const token = getToken();
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
       const res = await fetch(`${apiBase}/api/detector/status?user_id=${storedUserId}`, { headers });
       if (res.ok) {
         const data = await res.json();
-        setDetectorActive(data.active);
+        setDetectorActive(Boolean(data.active));
       }
     } catch (err) {
       console.error('Error checking detector status:', err);
@@ -44,31 +43,46 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
   useEffect(() => {
     fetchActivities();
     checkStatus();
-
     const interval = setInterval(() => {
       fetchActivities();
       checkStatus();
     }, 3000);
-
     return () => clearInterval(interval);
   }, [userId, apiBase]);
 
   const getSeverityBadge = (sev) => {
     const s = (sev || 'MEDIUM').toUpperCase();
-    if (s === 'CRITICAL') {
-      return <span style={{ background: 'rgba(239, 68, 68, 0.2)', border: '1px solid #ef4444', color: '#ef4444', padding: '2px 8px', borderRadius: 4, fontWeight: 700, fontSize: '0.7rem' }}>CRITICAL 🔴</span>;
-    } else if (s === 'HIGH') {
-      return <span style={{ background: 'rgba(245, 158, 11, 0.2)', border: '1px solid #f59e0b', color: '#f59e0b', padding: '2px 8px', borderRadius: 4, fontWeight: 700, fontSize: '0.7rem' }}>HIGH 🟧</span>;
-    } else if (s === 'MEDIUM') {
-      return <span style={{ background: 'rgba(59, 130, 246, 0.2)', border: '1px solid #3b82f6', color: '#60a5fa', padding: '2px 8px', borderRadius: 4, fontWeight: 700, fontSize: '0.7rem' }}>MEDIUM 🟦</span>;
+    if (s === 'CRITICAL' || s === 'HIGH') {
+      return (
+        <span style={{
+          background: 'rgba(220, 38, 38, 0.14)',
+          border: '1px solid var(--danger)',
+          color: 'var(--danger)',
+          padding: '2px 8px',
+          borderRadius: 4,
+          fontWeight: 700,
+          fontSize: '0.7rem',
+        }}>
+          {s}
+        </span>
+      );
     }
-    return <span style={{ background: 'rgba(16, 185, 129, 0.2)', border: '1px solid #10b981', color: '#10b981', padding: '2px 8px', borderRadius: 4, fontWeight: 700, fontSize: '0.7rem' }}>LOW 🟩</span>;
+    return (
+      <span style={{
+        background: 'rgba(37, 99, 235, 0.12)',
+        border: '1px solid var(--primary)',
+        color: 'var(--primary-bright)',
+        padding: '2px 8px',
+        borderRadius: 4,
+        fontWeight: 700,
+        fontSize: '0.7rem',
+      }}>
+        {s}
+      </span>
+    );
   };
 
-  const formatEventName = (str) => {
-    if (!str) return 'Anomalous Event';
-    return str.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
-  };
+  const formatEventName = (str) => (!str ? 'Anomalous Event' : str.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()));
 
   const formatTime = (ts) => {
     if (!ts) return 'N/A';
@@ -81,14 +95,12 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
   };
 
   return (
-    <div className="card" style={{ background: 'rgba(15, 23, 42, 0.95)', border: '1px solid rgba(0, 124, 195, 0.3)', marginTop: 24 }}>
-      
-      {/* HEADER */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, paddingBottom: 12, borderBottom: '1px solid rgba(255, 255, 255, 0.08)' }}>
+    <div className="card" style={{ background: 'var(--bg-card)', border: '1px solid var(--card-border)', marginTop: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, paddingBottom: 12, borderBottom: '1px solid var(--card-border)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <Activity size={20} style={{ color: '#007CC3' }} />
-          <h3 style={{ margin: 0, fontSize: '1rem', color: '#f8fafc', fontFamily: 'JetBrains Mono, monospace' }}>
-            Downloadable App — Live Anomalous Activity Stream
+          <Activity size={20} color="var(--primary)" />
+          <h3 style={{ margin: 0, fontSize: '0.98rem', color: 'var(--text-primary)', fontFamily: 'JetBrains Mono, monospace' }}>
+            Endpoint Agent — Live Activity Stream
           </h3>
         </div>
 
@@ -98,23 +110,24 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
             borderRadius: 12,
             fontSize: '0.72rem',
             fontFamily: 'JetBrains Mono, monospace',
-            background: detectorActive ? 'rgba(0, 255, 65, 0.1)' : 'rgba(255, 204, 0, 0.1)',
-            border: detectorActive ? '1px solid #00FF41' : '1px solid #ffcc00',
-            color: detectorActive ? '#00FF41' : '#ffcc00',
+            background: detectorActive ? 'rgba(37, 99, 235, 0.12)' : 'rgba(220, 38, 38, 0.1)',
+            border: detectorActive ? '1px solid var(--primary)' : '1px solid var(--danger)',
+            color: detectorActive ? 'var(--primary-bright)' : 'var(--danger)',
             display: 'flex',
             alignItems: 'center',
-            gap: 6
+            gap: 6,
+            fontWeight: 700,
           }}>
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: detectorActive ? '#00FF41' : '#ffcc00', boxShadow: detectorActive ? '0 0 6px #00FF41' : 'none' }}></span>
-            {detectorActive ? 'Agent Connected & Syncing' : 'Agent Offline'}
+            <span style={{ width: 6, height: 6, borderRadius: '50%', background: detectorActive ? 'var(--primary-bright)' : 'var(--danger)' }} />
+            {detectorActive ? 'Agent Connected' : 'Agent Offline'}
           </span>
 
           <button
             onClick={fetchActivities}
             style={{
               background: 'transparent',
-              border: '1px solid rgba(0,124,195,0.4)',
-              color: '#007CC3',
+              border: '1px solid var(--primary)',
+              color: 'var(--primary-bright)',
               padding: '4px 10px',
               borderRadius: 4,
               cursor: 'pointer',
@@ -122,57 +135,57 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
               alignItems: 'center',
               gap: 6,
               fontSize: '0.75rem',
-              fontFamily: 'JetBrains Mono, monospace'
+              fontFamily: 'JetBrains Mono, monospace',
+              fontWeight: 600,
             }}
           >
-            <RefreshCw size={13} className={loading ? 'spin' : ''} /> Refresh
+            <RefreshCw size={13} /> Refresh
           </button>
         </div>
       </div>
 
-      <p style={{ color: '#94a3b8', fontSize: '0.82rem', marginBottom: 16, marginTop: 0 }}>
-        Activities flagged by the downloadable FolderGuard application on your computer are marked, cataloged, shared in real time, and trigger automated website email alerts.
+      <p style={{ color: 'var(--text-secondary)', fontSize: '0.82rem', marginBottom: 16, marginTop: 0 }}>
+        Real-time pre-encryption telemetry streamed from the FolderGuard endpoint agent protecting your selected folder.
       </p>
 
-      {/* TABLE */}
       {loading ? (
-        <p style={{ color: '#64748b', textAlign: 'center', padding: '24px 0' }}>Loading host activities...</p>
+        <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '24px 0' }}>Loading host activities...</p>
       ) : activities.length === 0 ? (
-        <div style={{ padding: '24px', textAlign: 'center', background: 'rgba(15, 23, 42, 0.4)', borderRadius: 6, border: '1px solid rgba(255, 255, 255, 0.05)' }}>
-          <CheckCircle size={32} style={{ color: '#10b981', marginBottom: 8 }} />
-          <p style={{ margin: 0, color: '#e2e8f0', fontSize: '0.88rem', fontWeight: 600 }}>No Anomalous Behavior Flagged Yet</p>
-          <p style={{ margin: '4px 0 0 0', color: '#64748b', fontSize: '0.78rem' }}>Run the downloadable application on your host machine to monitor target directories.</p>
+        <div style={{ padding: '24px', textAlign: 'center', background: 'var(--bg-dark)', borderRadius: 6, border: '1px solid var(--card-border)' }}>
+          <CheckCircle size={32} color="var(--primary)" style={{ margin: '0 auto 8px auto' }} />
+          <p style={{ margin: 0, color: 'var(--text-primary)', fontSize: '0.88rem', fontWeight: 600 }}>No Anomalous Behavior Flagged Yet</p>
+          <p style={{ margin: '4px 0 0 0', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>Connect the endpoint agent above to begin continuous folder monitoring.</p>
         </div>
       ) : (
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', fontFamily: 'JetBrains Mono, monospace' }}>
             <thead>
-              <tr style={{ background: '#0f172a', color: '#007CC3', textAlign: 'left', borderBottom: '1px solid #334155' }}>
+              <tr style={{ background: 'var(--bg-section)', color: 'var(--primary-bright)', textAlign: 'left', borderBottom: '1px solid var(--card-border)' }}>
                 <th style={{ padding: '8px 10px' }}>Timestamp</th>
                 <th style={{ padding: '8px 10px' }}>Anomalous Event</th>
                 <th style={{ padding: '8px 10px' }}>Monitored Directory / File</th>
                 <th style={{ padding: '8px 10px' }}>Severity</th>
                 <th style={{ padding: '8px 10px' }}>Action Executed</th>
-                <th style={{ padding: '8px 10px' }}>Website Email Alert</th>
+                <th style={{ padding: '8px 10px' }}>Email Alert</th>
               </tr>
             </thead>
             <tbody>
               {activities.map((act, idx) => {
-                const isCritical = (act.severity || '').toUpperCase() === 'CRITICAL' || (act.severity || '').toUpperCase() === 'HIGH';
+                const isCritical = ['CRITICAL', 'HIGH'].includes((act.severity || '').toUpperCase());
                 return (
-                  <tr key={act.id || idx} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', background: idx % 2 === 0 ? 'transparent' : 'rgba(15, 23, 42, 0.4)' }}>
-                    <td style={{ padding: '8px 10px', color: '#94a3b8', whiteSpace: 'nowrap' }}>{formatTime(act.created_at)}</td>
+                  <tr key={act.id || idx} style={{ borderBottom: '1px solid var(--card-border)', background: idx % 2 === 0 ? 'transparent' : 'var(--bg-dark)' }}>
+                    <td style={{ padding: '8px 10px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{formatTime(act.created_at)}</td>
                     <td style={{ padding: '8px 10px' }}>
-                      <div style={{ color: '#00FF41', fontWeight: 700 }}>{formatEventName(act.event_type)}</div>
-                      <div style={{ color: '#64748b', fontSize: '0.7rem' }}>Proc: {act.process_name || 'unknown'}</div>
+                      <div style={{ color: isCritical ? 'var(--danger)' : 'var(--primary-bright)', fontWeight: 700 }}>{formatEventName(act.event_type)}</div>
+                      <div style={{ color: 'var(--text-muted)', fontSize: '0.7rem' }}>Proc: {act.process_name || 'unknown'}</div>
                     </td>
-                    <td style={{ padding: '8px 10px', color: '#e2e8f0' }}>
+                    <td style={{ padding: '8px 10px', color: 'var(--text-primary)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <Folder size={14} style={{ color: '#007CC3', flexShrink: 0 }} />
+                        <Folder size={14} color="var(--primary)" style={{ flexShrink: 0 }} />
                         <span>{act.directory} {act.target_file ? `(${act.target_file})` : ''}</span>
                       </div>
                       {act.details && (
-                        <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginTop: 4, maxWidth: 350, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={act.details}>
+                        <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: 4, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={act.details}>
                           {act.details}
                         </div>
                       )}
@@ -180,17 +193,17 @@ const HostActivityList = ({ userId, apiBase = '' }) => {
                     <td style={{ padding: '8px 10px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         {getSeverityBadge(act.severity)}
-                        <span style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 600 }}>{act.score || 0}/100</span>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: 600 }}>{act.score || 0}/100</span>
                       </div>
                     </td>
-                    <td style={{ padding: '8px 10px', color: '#cbd5e1' }}>{act.action_taken || 'Recommended: Isolate Host'}</td>
+                    <td style={{ padding: '8px 10px', color: 'var(--text-primary)' }}>{act.action_taken || 'Flagged by Agent'}</td>
                     <td style={{ padding: '8px 10px' }}>
                       {isCritical ? (
-                        <span style={{ color: '#10b981', display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
-                          <Mail size={14} /> Delivered
+                        <span style={{ color: 'var(--primary-bright)', display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
+                          <Mail size={14} /> Dispatched
                         </span>
                       ) : (
-                        <span style={{ color: '#64748b' }}>Logged</span>
+                        <span style={{ color: 'var(--text-muted)' }}>Logged</span>
                       )}
                     </td>
                   </tr>

@@ -194,7 +194,7 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
               </div>
             )}
 
-            <button type="submit" className="login-btn" disabled={loading} style={{ background: 'var(--primary)', color: '#050a0e' }}>
+            <button type="submit" className="login-btn" disabled={loading} style={{ background: 'var(--primary)', color: '#ffffff' }}>
               {loading ? 'Authenticating...' : 'Request Admin OTP'}
             </button>
 
@@ -220,14 +220,14 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
             <p style={{ marginBottom: 5 }}>
               Enter the Administrator OTP and PSK to confirm identity.
             </p>
-            <p style={{ marginBottom: 15, fontSize: '13px', color: '#00ffcc', fontWeight: 'bold' }}>
+            <p style={{ marginBottom: 15, fontSize: '13px', color: 'var(--primary-bright)', fontWeight: 'bold' }}>
               Credentials valid for 3 minutes.
             </p>
             {devNotice && (
               <div style={{
-                background: 'rgba(0, 255, 204, 0.1)',
-                border: '1px solid rgba(0, 255, 204, 0.4)',
-                color: '#00ffcc',
+                background: 'rgba(37, 99, 235, 0.1)',
+                border: '1px solid var(--primary)',
+                color: 'var(--primary-bright)',
                 padding: '8px 12px',
                 borderRadius: 4,
                 marginBottom: 14,
@@ -273,7 +273,7 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
               </div>
             )}
 
-            <button type="submit" className="login-btn" disabled={loading} style={{ background: 'var(--primary)', color: '#050a0e' }}>
+            <button type="submit" className="login-btn" disabled={loading} style={{ background: 'var(--primary)', color: '#ffffff' }}>
               {loading ? 'Verifying...' : 'Authenticate & Enter SOC'}
             </button>
 
@@ -303,7 +303,7 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
             mode="mandatory"
             resetToken={resetToken}
             resetReason={resetReason}
-            accentColor="#00d4aa"
+            accentColor="var(--primary)"
             onSuccess={(data) => {
               sessionStorage.setItem("detector_token", data.detector_token || "");
               sessionStorage.setItem("user_role", 'admin');
@@ -323,7 +323,7 @@ const AdminLogin = ({ onAdminLogin, onCancel }) => {
           <PasswordResetFlow
             mode="forgot"
             initialIdentifier={creds.username}
-            accentColor="#00d4aa"
+            accentColor="var(--primary)"
             onSuccess={() => {
               setInfoBanner('Admin password reset successful. Please log in with your new password.');
               setStep(0);

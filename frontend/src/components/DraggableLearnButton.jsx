@@ -1,9 +1,10 @@
 import React, { useState, useRef, useCallback } from 'react';
+import { BookOpen } from 'lucide-react';
 
-const DraggableLearnButton = () => {
-  const [position, setPosition] = useState({ x: window.innerWidth - 200, y: window.innerHeight - 80 });
+const DraggableLearnButton = ({ onOpenLearn }) => {
+  const [position, setPosition] = useState({ x: window.innerWidth - 150, y: window.innerHeight - 76 });
   const [isDragging, setIsDragging] = useState(false);
-  
+
   const dragState = useRef({
     longPressTimer: null,
     isDragging: false,
@@ -11,7 +12,7 @@ const DraggableLearnButton = () => {
     startY: 0,
     initialX: 0,
     initialY: 0,
-    hasMoved: false
+    hasMoved: false,
   });
 
   const handlePointerMove = useCallback((e) => {
@@ -25,52 +26,44 @@ const DraggableLearnButton = () => {
       return;
     }
 
-    // Update position if dragging
     const dx = e.clientX - dragState.current.startX;
     const dy = e.clientY - dragState.current.startY;
-    
-    const newX = Math.max(0, Math.min(window.innerWidth - 180, dragState.current.initialX + dx));
+    const newX = Math.max(0, Math.min(window.innerWidth - 130, dragState.current.initialX + dx));
     const newY = Math.max(0, Math.min(window.innerHeight - 50, dragState.current.initialY + dy));
-
     setPosition({ x: newX, y: newY });
   }, []);
 
   const handlePointerUp = useCallback(() => {
     clearTimeout(dragState.current.longPressTimer);
-    
-    // Remove listeners
     window.removeEventListener('pointermove', handlePointerMove);
     window.removeEventListener('pointerup', handlePointerUp);
 
     if (dragState.current.isDragging) {
       setIsDragging(false);
       dragState.current.isDragging = false;
-    } else {
-      if (!dragState.current.hasMoved) {
+    } else if (!dragState.current.hasMoved) {
+      if (typeof onOpenLearn === 'function') {
+        onOpenLearn();
+      } else {
         window.open('/learning-hub', '_blank', 'noopener,noreferrer');
       }
     }
-  }, [handlePointerMove]);
+  }, [handlePointerMove, onOpenLearn]);
 
   const handlePointerDown = (e) => {
     if (e.button !== 0) return;
-    
-    // Crucial for stopping text selection issues while dragging
     e.preventDefault();
-
     dragState.current.startX = e.clientX;
     dragState.current.startY = e.clientY;
     dragState.current.initialX = position.x;
     dragState.current.initialY = position.y;
     dragState.current.hasMoved = false;
 
-    // Start long press timer
     dragState.current.longPressTimer = setTimeout(() => {
       setIsDragging(true);
       dragState.current.isDragging = true;
-    }, 250); // 250ms
+    }, 250);
 
-    // Add listeners to window so dragging works even outside the button bounds
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
   };
@@ -78,27 +71,30 @@ const DraggableLearnButton = () => {
   return (
     <button
       onPointerDown={handlePointerDown}
-      title="Long press to drag"
+      title="Learn (OTP protected) — Long press to drag"
       style={{
         position: 'fixed',
         left: `${position.x}px`,
         top: `${position.y}px`,
-        background: 'rgba(0,124,195,0.15)',
-        border: isDragging ? '1px dashed #00ffcc' : '1px solid rgba(0,124,195,0.4)',
-        color: isDragging ? '#00ffcc' : '#007CC3',
-        padding: '10px 20px',
+        background: 'var(--primary)',
+        border: isDragging ? '2px dashed #ffffff' : '1px solid var(--primary-bright)',
+        color: '#ffffff',
+        padding: '10px 18px',
         borderRadius: 8,
         cursor: isDragging ? 'grabbing' : 'pointer',
-        fontWeight: 600,
+        fontWeight: 700,
+        fontSize: '0.85rem',
         zIndex: 9999,
-        backdropFilter: 'blur(10px)',
         userSelect: 'none',
         touchAction: 'none',
-        boxShadow: isDragging ? '0 0 15px rgba(0,255,204,0.3)' : 'none',
-        transition: isDragging ? 'none' : 'box-shadow 0.2s, border 0.2s'
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        boxShadow: '0 6px 20px rgba(37, 99, 235, 0.3)',
       }}
     >
-      Learn Tech Stack
+      <BookOpen size={16} />
+      Learn
     </button>
   );
 };

@@ -1,5 +1,6 @@
 import { API_URL } from './config';
 import React, { useState, useEffect, lazy, Suspense } from 'react';
+import { Sun, Moon, User, FileText } from 'lucide-react';
 import Sidebar from './components/Sidebar';
 import SessionManager from './components/SessionManager';
 import DraggableLearnButton from './components/DraggableLearnButton';
@@ -79,10 +80,17 @@ function App() {
   const [isSignup, setIsSignup] = useState(false);
   const [showAdminLogin, setShowAdminLogin] = useState(false);
   const [logsUploaded, setLogsUploaded] = useState(false);
-  const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [userId, setUserId] = useState(null);
   const [jwtToken, setJwtToken] = useState(null);
   const [betaToken, setBetaToken] = useState(null);
+  const [theme, setTheme] = useState(() => localStorage.getItem('selectshans_theme') || 'light');
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('selectshans_theme', theme);
+  }, [theme]);
+
+  const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
 
   // Ping backend to track online status
   useEffect(() => {
@@ -243,7 +251,12 @@ function App() {
 
   return (
     <div className={`app-container ${betaToken ? 'ghost-theme' : ''}`}>
-      <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} onLogout={handleLogout} onRequestShikikan={handleRequestShikikan} />
+      <Sidebar
+        activeTab={adminTab ? '' : activeTab}
+        setActiveTab={(tab) => { setAdminTab(null); setActiveTab(tab); }}
+        onLogout={handleLogout}
+        onRequestShikikan={handleRequestShikikan}
+      />
 
       <main className="content-area">
         <header className="top-nav">
@@ -251,77 +264,102 @@ function App() {
             <input type="text" placeholder="Search logs, hashes, PIDs, paths..." />
           </div>
 
-          {isAdmin && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <button
-              onClick={() => setAdminViewMode('admin')}
-              style={{ background: 'rgba(239, 68, 68, 0.15)', border: '1px solid #ef4444', color: '#ef4444', padding: '5px 12px', borderRadius: '4px', cursor: 'pointer', fontWeight: 700, fontSize: '0.78rem' }}
-            >
-              ⚙ SOC Admin Console
-            </button>
-          )}
-
-          <SessionManager
-            jwtToken={jwtToken}
-            onLogout={handleLogout}
-            onTokenUpdated={(newToken) => {
-              sessionStorage.setItem('jwtToken', newToken);
-              setJwtToken(newToken);
-              const payload = decodeJwtPayload(newToken);
-              const decodedRole = payload?.role || 'user';
-              sessionStorage.setItem('user_role', decodedRole);
-              setIsAdmin(decodedRole === 'admin');
-            }}
-          />
-          <div className="user-profile" style={{ position: 'relative' }}>
-            <span className="status-badge">{isAdmin ? 'Admin: Active' : 'User: Active'}</span>
-            <div
-              className="avatar"
-              onClick={() => setShowProfileMenu(!showProfileMenu)}
-            >
-              {isAdmin ? 'SOC-Admin' : 'Operator'}
-            </div>
-
-            {showProfileMenu && (
-              <div style={{
-                position: 'absolute',
-                top: '120%',
-                right: 0,
-                background: 'rgba(255, 255, 255, 0.95)',
-                border: '1px solid var(--primary)',
-                borderRadius: 4,
-                width: 180,
-                zIndex: 100,
-                boxShadow: '0 8px 32px rgba(0, 0, 0, 0.5), 0 0 10px rgba(0, 255, 65, 0.1)',
+              onClick={toggleTheme}
+              title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Theme`}
+              style={{
                 display: 'flex',
-                flexDirection: 'column',
-                overflow: 'hidden'
-              }}>
-                <div
-                  style={{ padding: '10px 14px', fontSize: '0.8rem', color: 'var(--text-secondary)', cursor: 'pointer', borderBottom: '1px solid rgba(0,255,65,0.1)' }}
-                  onClick={() => {
-                    handleAdminNavigation('profile-settings');
-                    setShowProfileMenu(false);
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 12px',
+                borderRadius: 6,
+                border: '1px solid var(--card-border)',
+                background: 'var(--bg-dark)',
+                color: 'var(--text-primary)',
+                fontSize: '0.75rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {theme === 'light' ? <Moon size={14} color="var(--primary)" /> : <Sun size={14} color="var(--primary)" />}
+              <span>{theme === 'light' ? 'Dark' : 'Light'}</span>
+            </button>
+
+            {isAdmin && (
+              <>
+                <button
+                  onClick={() => setAdminViewMode('admin')}
+                  style={{
+                    background: 'rgba(220, 38, 38, 0.12)',
+                    border: '1px solid var(--danger)',
+                    color: 'var(--danger)',
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    cursor: 'pointer',
+                    fontWeight: 700,
+                    fontSize: '0.75rem',
                   }}
-                  onMouseEnter={(e) => { e.target.style.background = 'rgba(0,255,65,0.1)'; e.target.style.color = 'var(--primary-bright)'; }}
-                  onMouseLeave={(e) => { e.target.style.background = 'transparent'; e.target.style.color = 'var(--text-secondary)'; }}
                 >
-                  Profile Settings
-                </div>
-                {isAdmin && (
-                  <div
-                    style={{ padding: '10px 14px', fontSize: '0.8rem', color: 'var(--text-secondary)', cursor: 'pointer', borderBottom: '1px solid rgba(0,255,65,0.1)' }}
-                    onClick={() => {
-                      handleAdminNavigation('audit-log');
-                      setShowProfileMenu(false);
-                    }}
-                    onMouseEnter={(e) => { e.target.style.background = 'rgba(0,255,65,0.1)'; e.target.style.color = 'var(--primary-bright)'; }}
-                    onMouseLeave={(e) => { e.target.style.background = 'transparent'; e.target.style.color = 'var(--text-secondary)'; }}
-                  >
-                    View Audit Log
-                  </div>
-                )}
-              </div>
+                  SOC Admin Console
+                </button>
+                <button
+                  onClick={() => handleAdminNavigation('audit-log')}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    background: adminTab === 'audit-log' ? 'var(--primary)' : 'var(--bg-dark)',
+                    border: '1px solid var(--card-border)',
+                    color: adminTab === 'audit-log' ? '#ffffff' : 'var(--text-primary)',
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    cursor: 'pointer',
+                    fontWeight: 700,
+                    fontSize: '0.75rem',
+                  }}
+                >
+                  <FileText size={13} /> Audit Log
+                </button>
+              </>
             )}
+
+            <SessionManager
+              jwtToken={jwtToken}
+              onLogout={handleLogout}
+              onTokenUpdated={(newToken) => {
+                sessionStorage.setItem('jwtToken', newToken);
+                setJwtToken(newToken);
+                const payload = decodeJwtPayload(newToken);
+                const decodedRole = payload?.role || 'user';
+                sessionStorage.setItem('user_role', decodedRole);
+                setIsAdmin(decodedRole === 'admin');
+              }}
+            />
+
+            <div className="user-profile">
+              <span className="status-badge">{isAdmin ? 'Admin: Active' : 'User: Active'}</span>
+              <button
+                type="button"
+                onClick={() => handleAdminNavigation('profile-settings')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  background: adminTab === 'profile-settings' ? 'var(--primary)' : 'var(--bg-dark)',
+                  border: '1px solid var(--primary)',
+                  color: adminTab === 'profile-settings' ? '#ffffff' : 'var(--primary-bright)',
+                  padding: '6px 14px',
+                  borderRadius: 6,
+                  cursor: 'pointer',
+                  fontWeight: 700,
+                  fontSize: '0.75rem',
+                  fontFamily: 'JetBrains Mono, monospace',
+                }}
+              >
+                <User size={14} /> Profile
+              </button>
+            </div>
           </div>
         </header>
 
@@ -329,11 +367,12 @@ function App() {
           <Suspense fallback={<TabLoading />}>
             {!adminTab && activeTab === 'dashboard' && <Dashboard userId={userId} apiBase={API_URL} logsUploaded={logsUploaded} />}
             {!adminTab && activeTab === 'upload' && <FileUploader jwtToken={jwtToken} onLogsUploaded={() => setLogsUploaded(true)} />}
-            {!adminTab && activeTab === 'logs' && <SysmonLogs />}
-            {!adminTab && activeTab === 'protection' && <ActiveShield />}
-            {!adminTab && activeTab === 'encryption' && <EncryptionLab />}
+            {!adminTab && activeTab === 'logs' && <SysmonLogs userId={userId} apiBase={API_URL} />}
+            {!adminTab && activeTab === 'protection' && <ActiveShield apiBase={API_URL} />}
+            {!adminTab && activeTab === 'encryption' && <EncryptionLab apiBase={API_URL} />}
             {!adminTab && activeTab === 'soar' && <SOAR userId={userId} apiBase={API_URL} />}
             {!adminTab && activeTab === 'settings' && <Settings userId={userId} apiBase={API_URL} onNavigate={handleAdminNavigation} />}
+            {!adminTab && activeTab === 'learn' && <LearningHub apiBase={API_URL} onBack={() => setActiveTab('dashboard')} />}
 
             {!adminTab && activeTab === 'beta' && !betaToken && (
               <BetaLogin
@@ -356,7 +395,7 @@ function App() {
         </div>
       </main>
 
-      <DraggableLearnButton />
+      <DraggableLearnButton onOpenLearn={() => { setAdminTab(null); setActiveTab('learn'); }} />
     </div>
   );
 }

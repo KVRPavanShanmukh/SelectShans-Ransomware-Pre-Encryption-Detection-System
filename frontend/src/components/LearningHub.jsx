@@ -1,96 +1,119 @@
-import React from 'react';
-import { ShieldCheck, Server, Layout, Database, Code, Container } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  ShieldCheck, Server, Layout, Database, Code, Container,
+  Activity, Lock, FileSearch, Terminal, Zap, Key, ArrowLeft
+} from 'lucide-react';
+import { API_URL } from '../config';
+import OtpGate from './OtpGate';
+import TechDetail from './TechDetail';
 
-const technologies = [
-  { id: 'docker', name: 'Docker', icon: <Container size={40} />, color: '#2496ed', desc: 'Containerization Platform' },
-  { id: 'react', name: 'React', icon: <Layout size={40} />, color: '#61dafb', desc: 'Frontend Library' },
-  { id: 'vite', name: 'Vite', icon: <Code size={40} />, color: '#646cff', desc: 'Next Generation Frontend Tooling' },
-  { id: 'python', name: 'Python', icon: <Code size={40} />, color: '#3776ab', desc: 'Backend Language' },
-  { id: 'flask', name: 'Flask', icon: <Server size={40} />, color: '#ffffff', desc: 'Backend Framework' },
-  { id: 'mysql', name: 'MySQL', icon: <Database size={40} />, color: '#4479a1', desc: 'Relational Database' },
+const topics = [
+  { id: 'docker', name: 'Docker & Containers', icon: <Container size={36} />, desc: 'Standalone PostgreSQL + Flask + Nginx container orchestration' },
+  { id: 'postgresql', name: 'PostgreSQL', icon: <Database size={36} />, desc: 'Relational store for users, alerts, audit trails, and OTP challenges' },
+  { id: 'python', name: 'Python & Flask', icon: <Server size={36} />, desc: 'REST API, JWT verification, ReportLab PDF & SMTP/HTTPS alerts' },
+  { id: 'react', name: 'React & Vite', icon: <Layout size={36} />, desc: 'Theme-aware SOC dashboard, 3D topology, and real-time telemetry UI' },
+  { id: 'agent', name: 'FolderGuard Endpoint Agent', icon: <Terminal size={36} />, desc: 'Continuous PowerShell FileSystemWatcher monitoring & canary traps' },
+  { id: 'entropy', name: 'Shannon Entropy & Sandbox', icon: <FileSearch size={36} />, desc: 'Real-time file entropy, magic-byte mismatch & EICAR heuristics' },
+  { id: 'sysmon', name: 'Sysmon Correlation', icon: <Activity size={36} />, desc: 'Active & Demo Event ID correlation (FileCreate, Rename, Delete)' },
+  { id: 'shield', name: 'Active Shield & SOAR', icon: <Zap size={36} />, desc: 'Real-time honeypot tracking, OTP-gated Manual Lockdown & playbooks' },
+  { id: 'encryption', name: 'Encryption Lab', icon: <Lock size={36} />, desc: 'Controlled encryption simulation with emailed personal decryption keys' },
+  { id: 'security', name: 'Multi-OTP & 6-Month Policy', icon: <Key size={36} />, desc: 'Email OTP gates across Login, Active Shield, Lockdown, SOAR & Learn + 180-day rotation' },
 ];
 
-const LearningHub = () => {
+const LearningHub = ({ apiBase = API_URL, onBack }) => {
+  const [verified, setVerified] = useState(false);
+  const [selectedTopicId, setSelectedTopicId] = useState(null);
+
+  if (!verified) {
+    return (
+      <div className="dashboard-wrapper">
+        <OtpGate
+          actionType="learn_hub"
+          title="Learn — Email OTP Authentication Required"
+          description="Verify your identity via email OTP to protect SelectShans core architecture, technologies, and detection internals from unauthorized visitors."
+          apiBase={apiBase}
+          buttonLabel="Verify & Open Learn"
+          onVerified={() => setVerified(true)}
+          onCancel={onBack}
+        />
+      </div>
+    );
+  }
+
+  if (selectedTopicId) {
+    return (
+      <TechDetail
+        techId={selectedTopicId}
+        onBack={() => setSelectedTopicId(null)}
+      />
+    );
+  }
+
   return (
     <div style={{
-      minHeight: '100vh',
-      backgroundColor: '#050a0e',
-      color: '#f8fafc',
-      fontFamily: 'Inter, sans-serif',
-      padding: '40px 20px',
-      position: 'relative',
-      overflow: 'hidden'
+      minHeight: 'calc(100vh - 80px)',
+      backgroundColor: 'var(--bg-dark)',
+      color: 'var(--text-primary)',
+      padding: '32px 24px',
     }}>
-      {/* Background Logo Watermark */}
-      <div style={{
-        position: 'absolute',
-        top: '50%',
-        left: '50%',
-        transform: 'translate(-50%, -50%)',
-        opacity: 0.03,
-        pointerEvents: 'none',
-        zIndex: 0
-      }}>
-        <ShieldCheck size={600} />
-      </div>
+      <div style={{ maxWidth: 1120, margin: '0 auto' }}>
+        {onBack && (
+          <button
+            onClick={onBack}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              color: 'var(--primary-bright)',
+              fontWeight: 700,
+              fontSize: '0.85rem',
+              marginBottom: 16,
+              cursor: 'pointer',
+            }}
+          >
+            <ArrowLeft size={16} /> Back to Dashboard
+          </button>
+        )}
 
-      <div style={{ position: 'relative', zIndex: 1, maxWidth: 1000, margin: '0 auto' }}>
-        <div style={{ textAlign: 'center', marginBottom: 50 }}>
-          <ShieldCheck size={64} color="#007CC3" style={{ marginBottom: 20 }} />
-          <h1 style={{ fontSize: '3rem', fontWeight: 800, margin: '0 0 10px 0', background: 'linear-gradient(90deg, #007CC3, #00d2ff)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-            Tech Stack Learning Hub
+        <div style={{ textAlign: 'center', marginBottom: 36 }}>
+          <ShieldCheck size={54} color="var(--primary)" style={{ margin: '0 auto 14px auto' }} />
+          <h1 style={{ fontSize: '2.2rem', fontWeight: 800, margin: '0 0 8px 0', color: 'var(--primary-bright)' }}>
+            SelectShans Learn Center
           </h1>
-          <p style={{ color: '#8892b0', fontSize: '1.2rem' }}>
-            Explore the technologies powering the SelectShans Pre-Encryption Detection System
+          <p style={{ color: 'var(--text-secondary)', fontSize: '1rem', margin: 0 }}>
+            Verified access to all core technologies, detection engines, and security features powering SelectShans.
           </p>
         </div>
 
         <div style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-          gap: 30,
-          padding: 20
+          gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+          gap: 20,
         }}>
-          {technologies.map(tech => (
+          {topics.map((topic) => (
             <div
-              key={tech.id}
-              onClick={() => window.open(`/learning-hub/${tech.id}`, '_blank', 'noopener,noreferrer')}
+              key={topic.id}
+              onClick={() => setSelectedTopicId(topic.id)}
+              className="card"
               style={{
-                background: 'rgba(255,255,255,0.03)',
-                border: '1px solid rgba(255,255,255,0.1)',
-                borderRadius: 16,
-                padding: 30,
                 cursor: 'pointer',
-                transition: 'all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1)',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
                 textAlign: 'center',
-                position: 'relative',
-                overflow: 'hidden'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.transform = 'translateY(-10px) scale(1.02)';
-                e.currentTarget.style.background = 'rgba(255,255,255,0.06)';
-                e.currentTarget.style.borderColor = tech.color;
-                e.currentTarget.style.boxShadow = `0 15px 30px ${tech.color}33`;
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.transform = 'translateY(0) scale(1)';
-                e.currentTarget.style.background = 'rgba(255,255,255,0.03)';
-                e.currentTarget.style.borderColor = 'rgba(255,255,255,0.1)';
-                e.currentTarget.style.boxShadow = 'none';
+                padding: 24,
+                borderRadius: 10,
               }}
             >
-              <div style={{
-                color: tech.color,
-                marginBottom: 20,
-                filter: `drop-shadow(0 0 10px ${tech.color}66)`
-              }}>
-                {tech.icon}
+              <div style={{ color: 'var(--primary)', marginBottom: 14 }}>
+                {topic.icon}
               </div>
-              <h2 style={{ margin: '0 0 10px 0', fontSize: '1.5rem', fontWeight: 600 }}>{tech.name}</h2>
-              <p style={{ margin: 0, color: '#a0aec0', fontSize: '0.95rem' }}>{tech.desc}</p>
+              <h2 style={{ margin: '0 0 8px 0', fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                {topic.name}
+              </h2>
+              <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.84rem', lineHeight: 1.5 }}>
+                {topic.desc}
+              </p>
             </div>
           ))}
         </div>
